@@ -1,0 +1,139 @@
+pub mod ui;
+use crate::config::{AppState, LlmConfig, TaskConfig, load_config, persist};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware,
+    routing::{get, post},
+};
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/v1/tasks", get(tasks))
+        .route(
+            "/api/v1/tasks/{id}",
+            post(create_task).put(update_task).delete(delete_task),
+        )
+        .route("/api/v1/llms", get(llms))
+        .route(
+            "/api/v1/llms/{id}",
+            post(create_llm).put(update_llm).delete(delete_llm),
+        )
+        .route("/api/v1/config/reload", post(reload))
+        .fallback(get(ui::asset))
+        .layer(middleware::from_fn_with_state(state.clone(), authorize))
+        .with_state(state)
+}
+async fn authorize(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> Result<axum::response::Response, StatusCode> {
+    match &state.admin_token {
+        None => Ok(next.run(request).await),
+        Some(token) => {
+            let supplied = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "));
+            if supplied == Some(token.as_str()) {
+                Ok(next.run(request).await)
+            } else {
+                Err(StatusCode::UNAUTHORIZED)
+            }
+        }
+    }
+}
+async fn tasks(State(s): State<AppState>) -> Json<std::collections::BTreeMap<String, TaskConfig>> {
+    Json(s.config.load().tasks.clone())
+}
+async fn llms(State(s): State<AppState>) -> Json<std::collections::BTreeMap<String, LlmConfig>> {
+    Json(s.config.load().llms.clone())
+}
+async fn create_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(v): Json<TaskConfig>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    mutate(&s, |c| {
+        if c.tasks.contains_key(&id) {
+            return Err("task exists".into());
+        };
+        c.tasks.insert(id, v);
+        Ok(())
+    })?;
+    Ok(StatusCode::CREATED)
+}
+async fn update_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(v): Json<TaskConfig>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    mutate(&s, |c| {
+        c.tasks.insert(id, v);
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn delete_task(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    mutate(&s, |c| {
+        c.tasks
+            .remove(&id)
+            .map(|_| ())
+            .ok_or("task not found".into())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn create_llm(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(v): Json<LlmConfig>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    mutate(&s, |c| {
+        if c.llms.contains_key(&id) {
+            return Err("llm exists".into());
+        };
+        c.llms.insert(id, v);
+        Ok(())
+    })?;
+    Ok(StatusCode::CREATED)
+}
+async fn update_llm(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(v): Json<LlmConfig>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    mutate(&s, |c| {
+        c.llms.insert(id, v);
+        Ok(())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn delete_llm(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    mutate(&s, |c| {
+        c.llms.remove(&id).map(|_| ()).ok_or("llm not found".into())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn reload(State(s): State<AppState>) -> Result<StatusCode, (StatusCode, String)> {
+    persist(&s, load_config(&s.config_path).map_err(bad)?).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+fn mutate(
+    f: &AppState,
+    change: impl FnOnce(&mut crate::config::Config) -> Result<(), String>,
+) -> Result<(), (StatusCode, String)> {
+    let mut config = (*f.config.load_full()).clone();
+    change(&mut config).map_err(bad)?;
+    persist(f, config).map_err(bad)
+}
+fn bad(e: String) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, e)
+}

@@ -1,0 +1,19 @@
+public_port: 8080
+admin_port: 9090
+# Set ADMIN_API_TOKEN in the environment to protect the admin API and UI.
+llms:
+  groq-primary:
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+    model: llama-3.3-70b-versatile
+    timeout_seconds: 20
+tasks:
+  summarize:
+    system_prompt: "Summarize each item in the submitted JSON list clearly."
+    llm_id: groq-primary
+    fallback_llm_ids: []
+    rhai_transform: |
+      fn transform(payload_list) {
+        return payload_list;
+      }
+    cache_ttl_seconds: 60
