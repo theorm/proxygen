@@ -4,14 +4,35 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Only the most recent main build needs to publish the rolling release.
+concurrency:
+  group: latest-build-release
+  cancel-in-progress: true
+
 jobs:
+  create-release:
+    name: Create build release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create persistent release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest build
+          generate_release_notes: false
+          prerelease: true
+
   standard-linux:
     name: Standard Linux binary
     runs-on: ubuntu-latest
+    needs: create-release
     steps:
       - uses: actions/checkout@v4
 
@@ -26,18 +47,20 @@ jobs:
         env:
           GIT_HASH: ${{ github.sha }}
 
-      # GitHub downloads artifacts as ZIP archives. Supplying the executable
-      # directly keeps the archive's root clean and avoids an extra wrapper.
-      - name: Upload standard Linux binary
-        uses: actions/upload-artifact@v4
+      - name: Package standard Linux binary
+        run: zip --junk-paths proxygen-linux-x86_64.zip target/release/proxygen
+
+      - name: Publish standard Linux binary
+        uses: softprops/action-gh-release@v2
         with:
-          name: proxygen-linux-x86_64-latest
-          path: target/release/proxygen
-          if-no-files-found: error
+          tag_name: latest
+          files: proxygen-linux-x86_64.zip
+          overwrite_files: true
 
   lambda-arm64:
     name: ARM64 Lambda binary
     runs-on: ubuntu-latest
+    needs: create-release
     steps:
       - uses: actions/checkout@v4
 
@@ -57,15 +80,15 @@ jobs:
           shared-key: lambda-arm64
 
       - name: Build ARM64 Lambda bootstrap
-        run: cargo lambda build --locked --release --bin proxygen --features lambda --arm64
+        run: >-
+          cargo lambda build --locked --release --bin proxygen --features lambda
+          --arm64 --output-format zip --include config.yaml
         env:
           GIT_HASH: ${{ github.sha }}
 
-      # The artifact ZIP contains `bootstrap` at its root, so it can be
-      # uploaded directly to an ARM64 `provided.al2023` Lambda function.
-      - name: Upload Lambda deployment ZIP
-        uses: actions/upload-artifact@v4
+      - name: Publish Lambda deployment ZIP
+        uses: softprops/action-gh-release@v2
         with:
-          name: proxygen-lambda-arm64-latest
-          path: target/lambda/proxygen/bootstrap
-          if-no-files-found: error
+          tag_name: latest
+          files: target/lambda/proxygen/bootstrap.zip
+          overwrite_files: true

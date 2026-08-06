@@ -11,7 +11,7 @@ Cargo Lambda and `lambda_http` run the Axum router as a native Lambda custom run
 Build the ARM64 Lambda deployment archive locally with:
 
 ```sh
-cargo lambda build --locked --release --bin proxygen --features lambda --arm64 --output-format zip
+cargo lambda build --locked --release --bin proxygen --features lambda --arm64 --output-format zip --include config.yaml
 ```
 
 For ordinary local HTTP development, use `cargo run -- --admin-on-main-port`; it serves the public API at `http://localhost:8080/` and the admin UI/API at `/admin/` and `/admin/api/v1/...`. Use `cargo lambda watch` to emulate the Lambda Runtime API locally.
@@ -43,9 +43,9 @@ The application's role needs `dynamodb:GetItem` and `dynamodb:PutItem` for the t
 
 Configuration hot reload is enabled by default: Proxygen checks a local configuration file every five seconds and an S3 object every minute, atomically applying a valid changed configuration. A failed fetch or invalid YAML is logged and the last known-good configuration remains active. Private admin API mutations update the active configuration immediately after the backend write succeeds; they do not wait for polling. The authenticated reload endpoint remains available for an immediate external-store check. Listener ports are chosen at startup, so changing `public_port` or `admin_port` still requires a restart.
 
-For Lambda, create a ZIP-package function using the `provided.al2023` runtime and ARM64 architecture, then upload the `proxygen-lambda-arm64-<commit SHA>` workflow artifact directly. It contains the required `bootstrap` executable at the ZIP root. Set `GROQ_API_KEY` (and any API keys) in the function configuration. Use the Lambda function URL, API Gateway HTTP API, or an Application Load Balancer as the HTTP event source. Lambda's filesystem is read-only except `/tmp`, so use `CONFIG_S3_URI` with an execution role that can read and write the object when admin mutations must survive across execution environments.
+For Lambda, create a ZIP-package function using the `provided.al2023` runtime and ARM64 architecture, then upload the `proxygen-lambda-arm64.zip` asset from the rolling `latest` GitHub Release directly. It contains the required `bootstrap` executable at the ZIP root and `config.yaml`. Set `GROQ_API_KEY` (and any API keys) in the function configuration. Use the Lambda function URL, API Gateway HTTP API, or an Application Load Balancer as the HTTP event source. Lambda's filesystem is read-only except `/tmp`, so use `CONFIG_S3_URI` with an execution role that can read and write the object when admin mutations must survive across execution environments.
 
-Each commit pushed to `main` triggers [the binary workflow](.github/workflows/build-binaries.yml). It runs two jobs in parallel: `proxygen-linux-x86_64-<commit SHA>` contains the standard Linux executable without Lambda support, and `proxygen-lambda-arm64-<commit SHA>` is ready to upload to an ARM64 Lambda function.
+Each commit pushed to `main` triggers [the binary workflow](.github/workflows/build-binaries.yml), which can also be run manually. It refreshes the persistent pre-release named `latest`, then builds in parallel and replaces its `proxygen-linux-x86_64.zip` (the standard executable without Lambda support) and `proxygen-lambda-arm64.zip` (ready for ARM64 Lambda) assets. Version-tag workflows can publish their own releases independently. Release assets do not use the expiring GitHub Actions artifact store.
 
 Requires a current stable Rust toolchain. The repository selects the stable toolchain and installs `rustfmt` and Clippy automatically. Verify with `cargo fmt --check && cargo clippy --all-targets -- -D warnings`.
 
