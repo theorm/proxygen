@@ -49,12 +49,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .route("/admin/", get(api_admin::ui::asset))
             .nest("/admin", admin);
-        tracing::info!(public_port, admin_path = "/admin", "proxy server started");
+        tracing::info!(
+            git_hash = proxygen::GIT_HASH,
+            public_port,
+            admin_path = "/admin",
+            "proxy server started"
+        );
         axum::serve(public_listener, app).await?;
         return Ok(());
     }
     let admin_listener = TcpListener::bind(("0.0.0.0", admin_port)).await?;
-    tracing::info!(public_port, admin_port, "proxy servers started");
+    tracing::info!(
+        git_hash = proxygen::GIT_HASH,
+        public_port,
+        admin_port,
+        "proxy servers started"
+    );
     tokio::try_join!(
         axum::serve(public_listener, public),
         axum::serve(admin_listener, admin)

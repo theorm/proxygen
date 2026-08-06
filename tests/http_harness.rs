@@ -1,7 +1,7 @@
 use arc_swap::ArcSwap;
 use axum::{
     Router,
-    body::Body,
+    body::{Body, to_bytes},
     http::{Request, StatusCode, header},
     routing::get,
 };
@@ -51,6 +51,10 @@ async fn public_health_endpoint_is_available() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let health: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["git_hash"], proxygen::GIT_HASH);
 }
 
 #[tokio::test]

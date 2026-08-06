@@ -16,6 +16,12 @@ RUN cargo chef prepare --recipe-path recipe.json
 FROM chef AS builder
 WORKDIR /build
 
+# CI passes the checked-out revision explicitly because the build context does
+# not include `.git`. Local Cargo builds obtain the same value from Git in
+# build.rs.
+ARG GIT_HASH=unknown
+ENV GIT_HASH=${GIT_HASH}
+
 # OpenSSL headers are required by a few transitive build dependencies.
 RUN apt-get update \
     && apt-get install --no-install-recommends -y pkg-config libssl-dev \

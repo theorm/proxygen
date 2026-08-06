@@ -1,5 +1,5 @@
 pub mod textgen;
-use crate::config::AppState;
+use crate::{GIT_HASH, config::AppState};
 use axum::{
     Router,
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -59,7 +59,12 @@ pub fn router(state: AppState) -> Router {
         .layer(CorsLayer::permissive())
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
-        .route("/health", get(|| async { "ok" }))
+        .route(
+            "/health",
+            get(|| async {
+                axum::Json(serde_json::json!({ "status": "ok", "git_hash": GIT_HASH }))
+            }),
+        )
         .with_state(state)
 }
 
