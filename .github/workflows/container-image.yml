@@ -31,7 +31,7 @@ jobs:
       - name: Inject Cargo registry cache
         uses: reproducible-containers/buildkit-cache-dance@v3
         with:
-          cache-source: cargo-registry-cache
+          cache-map: '{"cargo-registry-cache":"/usr/local/cargo/registry"}'
 
       - uses: docker/login-action@v3
         with:
