@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post},
 };
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let api = Router::new()
         .route("/api/v1/tasks", get(tasks))
         .route(
             "/api/v1/tasks/{id}",
@@ -20,9 +20,13 @@ pub fn router(state: AppState) -> Router {
             post(create_llm).put(update_llm).delete(delete_llm),
         )
         .route("/api/v1/config/reload", post(reload))
-        .fallback(get(ui::asset))
         .layer(middleware::from_fn_with_state(state.clone(), authorize))
-        .with_state(state)
+        .with_state(state);
+
+    // The UI collects the private key in the browser, so its initial HTML,
+    // stylesheet, and script must be available before an API request is made.
+    // Only the administrative API itself is protected by this router's auth.
+    Router::new().merge(api).fallback(get(ui::asset))
 }
 async fn authorize(
     State(state): State<AppState>,

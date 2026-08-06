@@ -3,13 +3,29 @@
 # --- uncomment to enable lambda-adapter ---
 # FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.0.0 AS lambda-adapter
 
-FROM rust:1-bookworm AS builder
+# Build the dependency graph separately from the application. This means code
+# changes retain the expensive downloaded/compiled dependency layer.
+FROM rust:1-bookworm AS chef
+RUN cargo install cargo-chef --locked
+
+FROM chef AS planner
+WORKDIR /build
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
 WORKDIR /build
 
 # OpenSSL headers are required by a few transitive build dependencies.
 RUN apt-get update \
     && apt-get install --no-install-recommends -y pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# `recipe.json` only changes when Cargo dependency metadata changes. BuildKit
+# can therefore reuse this layer through the GitHub Actions cache on source-only
+# commits.
+COPY --from=planner /build/recipe.json recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json
 
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src

@@ -188,7 +188,6 @@ async fn admin_can_be_mounted_under_the_public_port() {
         .clone()
         .oneshot(
             Request::get("/admin/")
-                .header("x-api-key", "private-key")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -200,7 +199,6 @@ async fn admin_can_be_mounted_under_the_public_port() {
         .clone()
         .oneshot(
             Request::get("/admin/style.css")
-                .header("x-api-key", "private-key")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -212,7 +210,6 @@ async fn admin_can_be_mounted_under_the_public_port() {
         .clone()
         .oneshot(
             Request::get("/admin/app.js")
-                .header("x-api-key", "private-key")
                 .body(Body::empty())
                 .unwrap(),
         )
