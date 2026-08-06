@@ -26,15 +26,14 @@ pub async fn textgen(
         .get(&task_id)
         .cloned()
         .ok_or((StatusCode::NOT_FOUND, "unknown task".into()))?;
-    let raw = Value::Array(inputs);
     let inputs = match task.rhai_transform.as_deref() {
-        Some(script) => rhai_engine::apply(script, raw).map_err(|e| {
+        Some(script) => Value::Array(rhai_engine::apply_to_items(script, inputs).map_err(|e| {
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!("transform error: {e}"),
             )
-        })?,
-        None => raw,
+        })?),
+        None => Value::Array(inputs),
     };
     let mut ids = vec![task.llm_id];
     ids.extend(task.fallback_llm_ids);

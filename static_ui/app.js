@@ -43,6 +43,7 @@ const blankTask = () => ({
   llm_id: "",
   fallback_llm_ids: [],
   rhai_transform: null,
+  sample_input: null,
   cache_ttl_seconds: 0,
 });
 const blankLlm = () => ({
@@ -60,7 +61,12 @@ function RhaiEditor({ value, onChange }) {
     preview.current.scrollLeft = input.current.scrollLeft;
   };
   return html`<div class="code-editor">
-    <pre ref=${preview} aria-hidden="true"><code class="hljs language-rhai" dangerouslySetInnerHTML=${{ __html: highlighted }}></code></pre>
+    <pre
+      ref=${preview}
+      class="hljs language-rhai"
+      aria-hidden="true"
+      dangerouslySetInnerHTML=${{ __html: highlighted }}
+    ></pre>
     <textarea
       ref=${input}
       class="code-input"
@@ -74,18 +80,42 @@ function RhaiEditor({ value, onChange }) {
   </div>`;
 }
 
-function TaskForm({ value, llmIds, onSave }) {
+function TaskForm({ value, llmIds, onSave, onTestTransform }) {
   const [form, setForm] = useState(value);
-  useEffect(() => setForm(value), [value]);
+  const [sampleInput, setSampleInput] = useState(value.sample_input == null ? "" : JSON.stringify(value.sample_input, null, 2));
+  const [testResult, setTestResult] = useState(null);
+  const [testing, setTesting] = useState(false);
+  useEffect(() => {
+    setForm(value);
+    setSampleInput(value.sample_input == null ? "" : JSON.stringify(value.sample_input, null, 2));
+    setTestResult(null);
+  }, [value]);
   const change = (field, next) => setForm({ ...form, [field]: next });
-  return html`<form onSubmit=${(e) => { e.preventDefault(); onSave(form); }}>
+  const taskWithSample = () => ({
+    ...form,
+    sample_input: sampleInput.trim() ? JSON.parse(sampleInput) : null,
+  });
+  const testTransform = async () => {
+    setTesting(true);
+    try {
+      setTestResult({ result: await onTestTransform(taskWithSample()) });
+    } catch (e) {
+      setTestResult({ error: e.message });
+    } finally {
+      setTesting(false);
+    }
+  };
+  return html`<form onSubmit=${(e) => { e.preventDefault(); try { onSave(taskWithSample()); } catch (error) { setTestResult({ error: `Sample input must be valid JSON: ${error.message}` }); } }}>
     <label>System prompt<textarea value=${form.system_prompt} onInput=${(e) => change("system_prompt", e.target.value)} rows="7" required></textarea></label>
     <div class="form-grid">
       <label>Primary LLM<select value=${form.llm_id} onChange=${(e) => change("llm_id", e.target.value)} required><option value="" disabled>Select an LLM</option>${llmIds.map((llmId) => html`<option value=${llmId}>${llmId}</option>`)}</select></label>
       <label>Cache TTL (seconds)<input type="number" min="0" step="1" value=${form.cache_ttl_seconds} onInput=${(e) => change("cache_ttl_seconds", Number(e.target.value) || 0)} required /></label>
     </div>
     <label>Fallback LLMs<select multiple size="4" value=${form.fallback_llm_ids} onChange=${(e) => change("fallback_llm_ids", Array.from(e.target.selectedOptions, (option) => option.value))}>${llmIds.filter((llmId) => llmId !== form.llm_id).map((llmId) => html`<option value=${llmId}>${llmId}</option>`)}</select><small>Hold Command/Ctrl to select more than one.</small></label>
-    <label>Rhai transform <span class="optional">(optional)</span><${RhaiEditor} value=${form.rhai_transform || ""} onChange=${(next) => change("rhai_transform", next || null)} /></label>
+    <label>Rhai transform <span class="optional">(optional)</span><${RhaiEditor} value=${form.rhai_transform || ""} onChange=${(next) => change("rhai_transform", next || null)} /><small>Called as <code>transform(item)</code> once for each input-array item.</small></label>
+    <label>Sample input (JSON) <span class="optional">(optional)</span><textarea value=${sampleInput} onInput=${(e) => setSampleInput(e.target.value)} rows="7" placeholder='[{"example": "value"}]'></textarea><small>Used by Test transform and saved with this task.</small></label>
+    <button type="button" onClick=${testTransform} disabled=${testing}>${testing ? "Testing…" : "Test transform"}</button>
+    ${testResult && html`<pre class=${testResult.error ? "transform-result error" : "transform-result"}>${testResult.error || JSON.stringify(testResult.result, null, 2)}</pre>`}
     <button type="submit">Save</button>
     <p>Set cache TTL to 0 to disable caching.</p>
   </form>`;
@@ -107,13 +137,13 @@ function LlmForm({ value, onSave }) {
   </form>`;
 }
 
-function Editor({ kind, id, value, llmIds, onSave, onDelete }) {
+function Editor({ kind, id, value, llmIds, onSave, onDelete, onTestTransform }) {
   return html`<section class="editor">
     <p>
       Identifier:
       <strong>${id || "new item (you will be prompted when saving)"}</strong>
     </p>
-    ${kind === "task" ? html`<${TaskForm} key=${id} value=${value} llmIds=${llmIds} onSave=${onSave} />` : html`<${LlmForm} key=${id} value=${value} onSave=${onSave} />`}
+    ${kind === "task" ? html`<${TaskForm} key=${id} value=${value} llmIds=${llmIds} onSave=${onSave} onTestTransform=${onTestTransform} />` : html`<${LlmForm} key=${id} value=${value} onSave=${onSave} />`}
     ${id && html`<button class="danger" onClick=${onDelete}>Delete</button>`}
   </section>`;
 }
@@ -121,7 +151,8 @@ function App() {
   const [tab, setTab] = useState("tasks"),
     [data, setData] = useState({ tasks: {}, llms: {} }),
     [selected, setSelected] = useState(""),
-    [err, setErr] = useState("");
+    [err, setErr] = useState(""),
+    [notice, setNotice] = useState("");
   const load = async () => {
     try {
       setData({
@@ -155,11 +186,20 @@ function App() {
         body: JSON.stringify(v),
       });
       setSelected(id);
-      load();
+      setNotice(`${id} saved.`);
+      await load();
     } catch (e) {
       setErr(e.message);
     }
   };
+  const testTransform = (v) =>
+    api("api/v1/tasks/test-transform", {
+      method: "POST",
+      body: JSON.stringify({
+        rhai_transform: v.rhai_transform,
+        sample_input: v.sample_input,
+      }),
+    });
   const del = async () => {
     if (confirm(`Delete ${selected}?`)) {
       await api(`api/v1/${tab}/${encodeURIComponent(selected)}`, {
@@ -174,6 +214,7 @@ function App() {
       <span>Admin gateway</span>
     </header>
     ${err && html`<aside>${err} <button onClick=${load}>Retry</button></aside>`}
+    ${notice && html`<p class="notice" role="status">${notice}</p>`}
     <nav>
       ${["tasks", "llms"].map(
         (t) =>
@@ -209,6 +250,7 @@ function App() {
         llmIds=${Object.keys(data.llms)}
         onSave=${save}
         onDelete=${del}
+        onTestTransform=${testTransform}
       />
     </div>`;
 }

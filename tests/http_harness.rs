@@ -162,6 +162,34 @@ async fn admin_api_requires_authentication_and_persists_task_changes() {
     assert_eq!(tasks.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn admin_can_test_an_unsaved_transform() {
+    let harness = harness(None, Some("private-key"));
+    let app = api_admin::router(harness.state);
+
+    let request = Request::post("/api/v1/tasks/test-transform")
+        .header("x-api-key", "private-key")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"rhai_transform":"fn transform(input) { input * 2 }","sample_input":[2,3]}"#,
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(body.as_ref(), b"[4,6]");
+
+    let request = Request::post("/api/v1/tasks/test-transform")
+        .header("x-api-key", "private-key")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"rhai_transform":"fn transform(input) { nope }","sample_input":[1]}"#,
+        ))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
 fn temp_dir_config_path(state: &AppState) -> &std::path::Path {
     match &state.config_store {
         ConfigStore::Local(path) => path,

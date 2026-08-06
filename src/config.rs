@@ -3,6 +3,7 @@ use crate::client::groq::GroqClient;
 use arc_swap::ArcSwap;
 use aws_sdk_s3::{Client as S3Client, primitives::ByteStream};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone)]
@@ -127,6 +128,8 @@ pub struct TaskConfig {
     #[serde(default)]
     pub rhai_transform: Option<String>,
     #[serde(default)]
+    pub sample_input: Option<Value>,
+    #[serde(default)]
     pub cache_ttl_seconds: u64,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,7 +184,8 @@ pub fn start_hot_reload(state: AppState) {
         }
     });
 }
-pub async fn persist(state: &AppState, config: Config) -> Result<(), String> {
+pub async fn persist(state: &AppState, mut config: Config) -> Result<(), String> {
+    normalize_transform_scripts(&mut config);
     let yaml = serde_yaml::to_string(&config).map_err(|e| e.to_string())?;
     state.config_store.write(yaml).await?;
     // Private admin mutations use this path, so their successful changes are live now
@@ -190,9 +194,24 @@ pub async fn persist(state: &AppState, config: Config) -> Result<(), String> {
     Ok(())
 }
 
+fn normalize_transform_scripts(config: &mut Config) {
+    for script in config
+        .tasks
+        .values_mut()
+        .filter_map(|task| task.rhai_transform.as_mut())
+    {
+        if script.contains("\\n") {
+            *script = script.replace("\\n", "\n");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AppState, Config, ConfigStore, parse_s3_uri, reload_if_changed};
+    use super::{
+        AppState, Config, ConfigStore, TaskConfig, normalize_transform_scripts, parse_s3_uri,
+        reload_if_changed,
+    };
     use arc_swap::ArcSwap;
     use std::{fs, sync::Arc};
     use tempfile::tempdir;
@@ -203,6 +222,30 @@ mod tests {
             parse_s3_uri("s3://configs/prod/config.yaml").unwrap(),
             ("configs".to_owned(), "prod/config.yaml".to_owned())
         );
+    }
+
+    #[test]
+    fn serializes_multiline_transforms_as_yaml_blocks() {
+        let config = Config {
+            public_port: 8080,
+            admin_port: 9090,
+            tasks: [("task".to_owned(), TaskConfig {
+                system_prompt: "system".into(),
+                llm_id: "llm".into(),
+                fallback_llm_ids: vec![],
+                rhai_transform: Some("fn transform(item) {\\n  item\\n}".into()),
+                sample_input: None,
+                cache_ttl_seconds: 0,
+            })]
+            .into(),
+            llms: Default::default(),
+        };
+
+        let mut config = config;
+        normalize_transform_scripts(&mut config);
+        let yaml = serde_yaml::to_string(&config).expect("serialize config");
+        assert!(yaml.contains("rhai_transform: |-\n      fn transform(item) {\n        item\n      }"));
+        assert_eq!(serde_yaml::from_str::<Config>(&yaml).unwrap(), config);
     }
 
     #[test]

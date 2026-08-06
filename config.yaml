@@ -1,19 +1,30 @@
 public_port: 8080
 admin_port: 9090
-# Set PUBLIC_API_KEY and PRIVATE_API_KEY in the environment to protect the APIs.
+tasks:
+  summarize:
+    system_prompt: Summarize each item in the submitted JSON list clearly. **Important** Respond as a JSON list of strings.
+    llm_id: groq-primary
+    fallback_llm_ids: []
+    rhai_transform: |-
+      fn transform(input) {
+          let sentence = switch type_of(input) {
+              "map" if input.contains("text") && type_of(input.text) == "string" => input.text,
+              "string" => input,
+              _ => ""
+          };
+
+          return sentence
+              .split(" ")
+              .filter(|w| w.len() > 0)
+              .reduce_rev(|acc, w| `${acc} ${w}`);
+      }
+    sample_input:
+    - The quick brown fox jumps over the lazy dog
+    - text: This is not a pipe
+    cache_ttl_seconds: 60
 llms:
   groq-primary:
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
     model: llama-3.3-70b-versatile
     timeout_seconds: 20
-tasks:
-  summarize:
-    system_prompt: "Summarize each item in the submitted JSON list clearly."
-    llm_id: groq-primary
-    fallback_llm_ids: []
-    rhai_transform: |
-      fn transform(payload_list) {
-        return payload_list;
-      }
-    cache_ttl_seconds: 60

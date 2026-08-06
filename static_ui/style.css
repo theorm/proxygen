@@ -98,13 +98,17 @@ small,
   font: 0.9rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   tab-size: 2;
   white-space: pre;
-  overflow: auto;
+  overflow: hidden;
 }
 .code-editor pre {
   pointer-events: none;
 }
 .code-editor code {
+  display: block;
+  margin: 0;
+  padding: 0;
   font: inherit;
+  line-height: inherit;
 }
 .code-editor textarea {
   position: absolute;
@@ -115,6 +119,7 @@ small,
   -webkit-text-fill-color: transparent;
   background: transparent;
   overflow: auto;
+  outline: 0;
 }
 .code-editor textarea::selection {
   background: rgba(96, 165, 250, 0.35);
@@ -140,6 +145,24 @@ aside {
   background: #7f1d1d;
   padding: 0.8rem;
   border-radius: 0.25rem;
+}
+.notice {
+  margin: 1rem 0;
+  color: #bbf7d0;
+}
+.transform-result {
+  margin: 0;
+  padding: 0.75rem;
+  overflow: auto;
+  border: 1px solid #475569;
+  border-radius: 0.25rem;
+  background: #0d1117;
+  font: 0.9rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+}
+.transform-result.error {
+  border-color: #b91c1c;
+  color: #fecaca;
 }
 @media (max-width: 650px) {
   .grid {

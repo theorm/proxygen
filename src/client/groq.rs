@@ -34,6 +34,11 @@ struct Choice {
 struct ResponseMessage {
     content: String,
 }
+
+fn parse_llm_response(content: String) -> Value {
+    serde_json::from_str(&content).unwrap_or(Value::String(content))
+}
+
 impl GroqClient {
     pub fn new() -> Result<Self, reqwest::Error> {
         Ok(Self {
@@ -95,7 +100,26 @@ impl GroqClient {
             .choices
             .into_iter()
             .next()
-            .map(|c| serde_json::json!({"content": c.message.content}))
+            .map(|c| serde_json::json!({"content": parse_llm_response(c.message.content)}))
             .ok_or_else(|| "provider returned no choices".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_llm_response;
+    use serde_json::json;
+
+    #[test]
+    fn parses_json_llm_responses() {
+        assert_eq!(
+            parse_llm_response(r#"{"answer":42}"#.into()),
+            json!({"answer": 42})
+        );
+    }
+
+    #[test]
+    fn preserves_non_json_llm_responses_as_strings() {
+        assert_eq!(parse_llm_response("plain text".into()), json!("plain text"));
     }
 }

@@ -1,5 +1,6 @@
 pub mod ui;
 use crate::config::{AppState, LlmConfig, TaskConfig, persist, reload_if_changed};
+use crate::transform::rhai_engine;
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -10,6 +11,7 @@ use axum::{
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/v1/tasks", get(tasks))
+        .route("/api/v1/tasks/test-transform", post(test_transform))
         .route(
             "/api/v1/tasks/{id}",
             post(create_task).put(update_task).delete(delete_task),
@@ -49,6 +51,41 @@ async fn tasks(State(s): State<AppState>) -> Json<std::collections::BTreeMap<Str
 }
 async fn llms(State(s): State<AppState>) -> Json<std::collections::BTreeMap<String, LlmConfig>> {
     Json(s.config.load().llms.clone())
+}
+#[derive(serde::Deserialize)]
+struct TransformTest {
+    rhai_transform: Option<String>,
+    sample_input: Option<serde_json::Value>,
+}
+
+async fn test_transform(
+    Json(test): Json<TransformTest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let input = test.sample_input.unwrap_or(serde_json::Value::Null);
+    let result = match test
+        .rhai_transform
+        .as_deref()
+        .filter(|script| !script.trim().is_empty())
+    {
+        Some(script) => match input {
+            serde_json::Value::Array(inputs) => serde_json::Value::Array(
+                rhai_engine::apply_to_items(script, inputs).map_err(|error| {
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        format!("transform error: {error}"),
+                    )
+                })?,
+            ),
+            input => rhai_engine::apply(script, input).map_err(|error| {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("transform error: {error}"),
+                )
+            })?,
+        },
+        None => input,
+    };
+    Ok(Json(result))
 }
 async fn create_task(
     State(s): State<AppState>,
