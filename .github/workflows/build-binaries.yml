@@ -72,10 +72,16 @@ jobs:
           toolchain: 1.97.1
           bins: cargo-lambda
 
-      - name: Install Zig
-        uses: mlugg/setup-zig@v1
-        with:
-          version: 0.14.0
+      # Install the Zig project's own packaged toolchain instead of relying on
+      # a third-party setup action. Cargo Lambda expects the executable name
+      # `zig`, whereas the package intentionally installs `python-zig`.
+      - name: Install Zig 0.14.0
+        run: |
+          python -m pip install --user --disable-pip-version-check ziglang==0.14.0
+          mkdir -p "$RUNNER_TEMP/zig"
+          ln -sf "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')/python-zig" "$RUNNER_TEMP/zig/zig"
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/zig/zig" version
 
       - uses: Swatinem/rust-cache@v2
         with:
