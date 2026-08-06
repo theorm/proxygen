@@ -31,19 +31,19 @@ Use **Terminal → Run Task** (or **Tasks: Run Task** from the Command Palette) 
 - **Rust: test** — run the in-memory HTTP test suite.
 - **Rust: run** — start the service locally.
 
-The lint task is also configured as Rust Analyzer's check command, so diagnostics appear in the editor and Problems panel. To use the local provider configuration, copy `.env.example` to `.env`, set `GROQ_API_KEY`, and start **Rust: run**. Add `ADMIN_API_TOKEN` when you want the admin endpoints to require bearer authentication.
+The lint task is also configured as Rust Analyzer's check command, so diagnostics appear in the editor and Problems panel. To use the local provider configuration, copy `.env.example` to `.env`, set `GROQ_API_KEY`, and start **Rust: run**. Set `PUBLIC_API_KEY` and `PRIVATE_API_KEY` to protect the APIs.
 
 Public API documentation is available while the service is running:
 
 - Swagger UI: [http://localhost:8080/swagger-ui](http://localhost:8080/swagger-ui)
 - OpenAPI document: [http://localhost:8080/api-doc/openapi.json](http://localhost:8080/api-doc/openapi.json)
 
-Set `GROQ_API_KEY` for the supplied provider and optionally `ADMIN_API_TOKEN` to require a bearer token for every admin request. The UI asks for that token on opening and stores it only in the current tab's JavaScript memory.
+Set `GROQ_API_KEY` for the supplied provider. `PUBLIC_API_KEY` can call public endpoints, while `PRIVATE_API_KEY` can call both public and admin endpoints. Send either key to public endpoints, or the private key to admin endpoints, in the `X-API-Key` header. When either key is configured, a missing private key disables admin access. The Swagger UI provides an **Authorize** control for entering either key. The admin UI asks for the private key on opening and stores it only in the current tab's JavaScript memory.
 
 For local development, copy `.env.example` to `.env` and set the values there. The app loads `.env` at startup without overriding variables supplied by the shell or deployment environment.
 
 ```sh
-curl http://localhost:8080/textgen/summarize -H 'content-type: application/json' -d '["A long item to summarize"]'
+curl http://localhost:8080/textgen/summarize -H 'content-type: application/json' -H 'X-API-Key: your-public-or-private-key' -d '["A long item to summarize"]'
 ```
 
 Config mutations use an atomic in-memory configuration swap after persisting `config.yaml`. The current disk write is direct rather than temp-file rename; use a writable, durable configuration volume in production.

@@ -20,7 +20,7 @@ struct Harness {
     _temp_dir: TempDir,
 }
 
-fn harness(token: Option<&str>) -> Harness {
+fn harness(public_api_key: Option<&str>, private_api_key: Option<&str>) -> Harness {
     let temp_dir = TempDir::new().expect("create temporary test directory");
     let cache: Arc<dyn CacheProvider> = Arc::new(MokaCache::new());
 
@@ -35,7 +35,8 @@ fn harness(token: Option<&str>) -> Harness {
             config_path: temp_dir.path().join("config.yaml"),
             cache,
             client: GroqClient::new().expect("create HTTP client"),
-            admin_token: token.map(str::to_owned),
+            public_api_key: public_api_key.map(str::to_owned),
+            private_api_key: private_api_key.map(str::to_owned),
         },
         _temp_dir: temp_dir,
     }
@@ -43,7 +44,7 @@ fn harness(token: Option<&str>) -> Harness {
 
 #[tokio::test]
 async fn public_health_endpoint_is_available() {
-    let harness = harness(None);
+    let harness = harness(None, None);
     let response = api_public::router(harness.state.clone())
         .oneshot(Request::get("/health").body(Body::empty()).unwrap())
         .await
@@ -53,8 +54,68 @@ async fn public_health_endpoint_is_available() {
 }
 
 #[tokio::test]
+async fn public_api_accepts_public_or_private_keys() {
+    let harness = harness(Some("public-key"), Some("private-key"));
+    let app = api_public::router(harness.state);
+
+    let unauthenticated = app
+        .clone()
+        .oneshot(
+            Request::post("/textgen/missing")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("[]"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+
+    for key in ["public-key", "private-key"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/textgen/missing")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-api-key", key)
+                    .body(Body::from("[]"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn swagger_exposes_api_key_authorization() {
+    let harness = harness(Some("public-key"), Some("private-key"));
+    let response = api_public::router(harness.state)
+        .oneshot(
+            Request::get("/api-doc/openapi.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        document["components"]["securitySchemes"]["ApiKey"]["name"],
+        "X-API-Key"
+    );
+    assert_eq!(
+        document["paths"]["/textgen/{task}"]["post"]["security"],
+        serde_json::json!([{"ApiKey": []}])
+    );
+}
+
+#[tokio::test]
 async fn admin_api_requires_authentication_and_persists_task_changes() {
-    let harness = harness(Some("test-token"));
+    let harness = harness(Some("public-key"), Some("private-key"));
     let app = api_admin::router(harness.state.clone());
     let unauthenticated = app
         .clone()
@@ -63,9 +124,21 @@ async fn admin_api_requires_authentication_and_persists_task_changes() {
         .unwrap();
     assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
 
+    let public_key = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/tasks")
+                .header("x-api-key", "public-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(public_key.status(), StatusCode::UNAUTHORIZED);
+
     let task = r#"{"system_prompt":"Summarize clearly","llm_id":"groq","cache_ttl_seconds":60}"#;
     let request = Request::post("/api/v1/tasks/summarize")
-        .header(header::AUTHORIZATION, "Bearer test-token")
+        .header("x-api-key", "private-key")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(task))
         .unwrap();
@@ -78,7 +151,7 @@ async fn admin_api_requires_authentication_and_persists_task_changes() {
     );
 
     let request = Request::get("/api/v1/tasks")
-        .header(header::AUTHORIZATION, "Bearer test-token")
+        .header("x-api-key", "private-key")
         .body(Body::empty())
         .unwrap();
     let tasks = app.oneshot(request).await.unwrap();
@@ -87,7 +160,7 @@ async fn admin_api_requires_authentication_and_persists_task_changes() {
 
 #[tokio::test]
 async fn admin_can_be_mounted_under_the_public_port() {
-    let harness = harness(Some("test-token"));
+    let harness = harness(Some("public-key"), Some("private-key"));
     let app = Router::new()
         .merge(api_public::router(harness.state.clone()))
         .route(
@@ -108,7 +181,7 @@ async fn admin_can_be_mounted_under_the_public_port() {
         .clone()
         .oneshot(
             Request::get("/admin/")
-                .header(header::AUTHORIZATION, "Bearer test-token")
+                .header("x-api-key", "private-key")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -120,7 +193,7 @@ async fn admin_can_be_mounted_under_the_public_port() {
         .clone()
         .oneshot(
             Request::get("/admin/style.css")
-                .header(header::AUTHORIZATION, "Bearer test-token")
+                .header("x-api-key", "private-key")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -132,7 +205,7 @@ async fn admin_can_be_mounted_under_the_public_port() {
         .clone()
         .oneshot(
             Request::get("/admin/app.js")
-                .header(header::AUTHORIZATION, "Bearer test-token")
+                .header("x-api-key", "private-key")
                 .body(Body::empty())
                 .unwrap(),
         )

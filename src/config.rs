@@ -10,7 +10,8 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub cache: Arc<dyn CacheProvider>,
     pub client: GroqClient,
-    pub admin_token: Option<String>,
+    pub public_api_key: Option<String>,
+    pub private_api_key: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {

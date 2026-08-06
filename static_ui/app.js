@@ -5,14 +5,14 @@ import {
 } from "https://unpkg.com/preact@10.26.4/hooks/dist/hooks.module.js";
 import htm from "https://unpkg.com/htm@3.1.1?module";
 const html = htm.bind(h);
-let token = "";
+let apiKey = "";
 async function api(path, options = {}) {
   const headers = {
     ...(options.body ? { "Content-Type": "application/json" } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(apiKey ? { "X-API-Key": apiKey } : {}),
   };
   const r = await fetch(path, { ...options, headers });
-  if (r.status === 401) throw new Error("Unauthorized: set the admin token.");
+  if (r.status === 401) throw new Error("Unauthorized: set the private API key.");
   if (!r.ok) throw new Error((await r.text()) || r.statusText);
   return r.status === 204 ? null : r.json();
 }
@@ -81,9 +81,9 @@ function App() {
     }
   };
   useEffect(() => {
-    if (!token) {
-      token =
-        window.prompt("Admin API token (leave blank if not configured):") || "";
+    if (!apiKey) {
+      apiKey =
+        window.prompt("Private API key (leave blank if no keys are configured):") || "";
     }
     load();
   }, []);

@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 #[derive(Deserialize, ToSchema)]
 pub struct Inputs(pub Vec<Value>);
-#[utoipa::path(post, path = "/textgen/{task}", request_body = Vec<serde_json::Value>, params(("task" = String, Path)), responses((status = 200, description = "LLM response"), (status = 404, description = "Unknown task"), (status = 502, description = "All providers failed")))]
+#[utoipa::path(post, path = "/textgen/{task}", request_body = Vec<serde_json::Value>, params(("task" = String, Path)), responses((status = 200, description = "LLM response"), (status = 401, description = "Missing or invalid API key"), (status = 404, description = "Unknown task"), (status = 502, description = "All providers failed")), security(("ApiKey" = [])))]
 pub async fn textgen(
     State(state): State<AppState>,
     Path(task_id): Path<String>,

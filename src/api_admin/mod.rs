@@ -3,7 +3,7 @@ use crate::config::{AppState, LlmConfig, TaskConfig, load_config, persist};
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     middleware,
     routing::{get, post},
 };
@@ -30,19 +30,14 @@ async fn authorize(
     request: axum::extract::Request,
     next: middleware::Next,
 ) -> Result<axum::response::Response, StatusCode> {
-    match &state.admin_token {
+    let supplied = headers
+        .get("x-api-key")
+        .and_then(|value| value.to_str().ok());
+    match &state.private_api_key {
+        Some(key) if supplied == Some(key.as_str()) => Ok(next.run(request).await),
+        Some(_) => Err(StatusCode::UNAUTHORIZED),
+        None if state.public_api_key.is_some() => Err(StatusCode::UNAUTHORIZED),
         None => Ok(next.run(request).await),
-        Some(token) => {
-            let supplied = headers
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.strip_prefix("Bearer "));
-            if supplied == Some(token.as_str()) {
-                Ok(next.run(request).await)
-            } else {
-                Err(StatusCode::UNAUTHORIZED)
-            }
-        }
     }
 }
 async fn tasks(State(s): State<AppState>) -> Json<std::collections::BTreeMap<String, TaskConfig>> {

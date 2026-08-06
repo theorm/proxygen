@@ -32,7 +32,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config_path,
         cache,
         client,
-        admin_token: env::var("ADMIN_API_TOKEN").ok(),
+        public_api_key: env::var("PUBLIC_API_KEY").ok(),
+        private_api_key: env::var("PRIVATE_API_KEY").ok(),
     };
     let public = api_public::router(state.clone());
     let admin = api_admin::router(state);

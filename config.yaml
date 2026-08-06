@@ -1,6 +1,6 @@
 public_port: 8080
 admin_port: 9090
-# Set ADMIN_API_TOKEN in the environment to protect the admin API and UI.
+# Set PUBLIC_API_KEY and PRIVATE_API_KEY in the environment to protect the APIs.
 llms:
   groq-primary:
     base_url: https://api.groq.com/openai/v1
