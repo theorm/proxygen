@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# --- uncomment to enable lambda-adapter ---
-# FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.0.0 AS lambda-adapter
+# Cargo Lambda emits the bootstrap consumed by the AWS Lambda custom runtime.
+FROM ghcr.io/cargo-lambda/cargo-lambda:latest AS cargo-lambda
 
 # Build the dependency graph separately from the application. This means code
 # changes retain the expensive downloaded/compiled dependency layer.
@@ -14,6 +14,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 WORKDIR /build
+COPY --from=cargo-lambda /cargo-lambda/cargo-lambda /usr/local/cargo/bin/cargo-lambda
 
 # CI passes the checked-out revision explicitly because the build context does
 # not include `.git`. Local Cargo builds obtain the same value from Git in
@@ -40,31 +41,13 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY static_ui ./static_ui
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --locked --release
+    cargo lambda build --locked --release --bin proxygen --features lambda --compiler cargo
 
-FROM debian:bookworm-slim
-WORKDIR /app
+FROM public.ecr.aws/lambda/provided:al2023
 
-RUN apt-get update \
-    && apt-get install --no-install-recommends -y ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home proxygen
+COPY --from=builder /build/target/lambda/proxygen/bootstrap ${LAMBDA_RUNTIME_DIR}/bootstrap
+COPY config.yaml ${LAMBDA_TASK_ROOT}/config.yaml
 
-# The adapter is inactive outside Lambda, so this image also runs as a regular
-# HTTP server with `docker run` or on another container platform.
-# --- uncomment to enable lambda-adapter ---
-# COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
-COPY --from=builder /build/target/release/proxygen /usr/local/bin/proxygen
-COPY config.yaml ./config.yaml
-
-USER proxygen
-ENV PORT=8080 \
-    CONFIG_PATH=/app/config.yaml \
-    AWS_LWA_PORT=8080 \
-    AWS_LWA_READINESS_CHECK_PATH=/health
-
-EXPOSE 8080
-
-# Lambda accepts only one listener; mounting the admin API under the public
-# listener keeps the exact same image usable as an ordinary HTTP service.
-CMD ["/usr/local/bin/proxygen", "--admin-on-main-port"]
+# The generated bootstrap drives the Lambda Runtime API; the handler name is
+# retained for compatibility with the AWS Lambda base-image entry point.
+CMD ["proxygen"]

@@ -45,6 +45,9 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
+          # Keep `latest` as a single image manifest so it can be deployed to
+          # Lambda as well as pulled by Docker.
+          provenance: false
           tags: ghcr.io/${{ github.repository }}:latest
           build-args: |
             GIT_HASH=${{ github.sha }}
