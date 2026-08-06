@@ -1,19 +1,107 @@
 use crate::cache::CacheProvider;
 use crate::client::groq::GroqClient;
 use arc_swap::ArcSwap;
+use aws_sdk_s3::{Client as S3Client, primitives::ByteStream};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<ArcSwap<Config>>,
-    pub config_path: PathBuf,
+    pub config_store: ConfigStore,
     pub cache: Arc<dyn CacheProvider>,
     pub client: GroqClient,
     pub public_api_key: Option<String>,
     pub private_api_key: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+
+/// Where the mutable YAML configuration is stored.
+///
+/// Local files remain the default. Set `CONFIG_S3_URI=s3://bucket/key` to use S3.
+#[derive(Clone)]
+pub enum ConfigStore {
+    Local(PathBuf),
+    S3 {
+        client: S3Client,
+        bucket: String,
+        key: String,
+    },
+}
+
+impl ConfigStore {
+    pub async fn from_environment(local_path: PathBuf) -> Result<Self, String> {
+        let Ok(uri) = std::env::var("CONFIG_S3_URI") else {
+            return Ok(Self::Local(local_path));
+        };
+        let (bucket, key) = parse_s3_uri(&uri)?;
+        let sdk_config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+        Ok(Self::S3 {
+            client: S3Client::new(&sdk_config),
+            bucket,
+            key,
+        })
+    }
+
+    async fn read(&self) -> Result<String, String> {
+        match self {
+            Self::Local(path) => fs::read_to_string(path).map_err(|e| e.to_string()),
+            Self::S3 {
+                client,
+                bucket,
+                key,
+            } => {
+                let object = client
+                    .get_object()
+                    .bucket(bucket)
+                    .key(key)
+                    .send()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let bytes = object
+                    .body
+                    .collect()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .into_bytes();
+                String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    async fn write(&self, yaml: String) -> Result<(), String> {
+        match self {
+            Self::Local(path) => fs::write(path, yaml).map_err(|e| e.to_string()),
+            Self::S3 {
+                client,
+                bucket,
+                key,
+            } => client
+                .put_object()
+                .bucket(bucket)
+                .key(key)
+                .content_type("application/x-yaml")
+                .body(ByteStream::from(yaml.into_bytes()))
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+        }
+    }
+}
+
+fn parse_s3_uri(uri: &str) -> Result<(String, String), String> {
+    let path = uri
+        .strip_prefix("s3://")
+        .ok_or_else(|| "CONFIG_S3_URI must use the s3://bucket/key format".to_owned())?;
+    let (bucket, key) = path
+        .split_once('/')
+        .ok_or_else(|| "CONFIG_S3_URI must include both a bucket and object key".to_owned())?;
+    if bucket.is_empty() || key.is_empty() {
+        return Err("CONFIG_S3_URI must include both a bucket and object key".to_owned());
+    }
+    Ok((bucket.to_owned(), key.to_owned()))
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "public_port")]
     pub public_port: u16,
@@ -30,7 +118,7 @@ fn public_port() -> u16 {
 fn admin_port() -> u16 {
     9090
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskConfig {
     pub system_prompt: String,
     pub llm_id: String,
@@ -41,7 +129,7 @@ pub struct TaskConfig {
     #[serde(default)]
     pub cache_ttl_seconds: u64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmConfig {
     pub base_url: String,
     pub api_key_env: String,
@@ -52,13 +140,99 @@ pub struct LlmConfig {
 fn default_timeout() -> u64 {
     20
 }
-pub fn load_config(path: &Path) -> Result<Config, String> {
-    serde_yaml::from_str(&fs::read_to_string(path).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+pub async fn load_config(store: &ConfigStore) -> Result<Config, String> {
+    serde_yaml::from_str(&store.read().await?).map_err(|e| e.to_string())
 }
-pub fn persist(state: &AppState, config: Config) -> Result<(), String> {
+
+/// Loads the backing store and atomically swaps the live configuration when it changed.
+///
+/// This works for both local files and S3 objects because each invocation reads the store
+/// afresh. Invalid or unavailable updates leave the last known-good configuration in place.
+pub async fn reload_if_changed(state: &AppState) -> Result<bool, String> {
+    let config = load_config(&state.config_store).await?;
+    if state.config.load_full().as_ref() == &config {
+        return Ok(false);
+    }
+    state.config.store(Arc::new(config));
+    Ok(true)
+}
+
+/// Starts periodic configuration refreshes for the configured backing store.
+///
+/// Local files are checked every five seconds, while S3 is checked every minute to avoid
+/// unnecessary object requests.
+pub fn start_hot_reload(state: AppState) {
+    let interval = match &state.config_store {
+        ConfigStore::Local(_) => Duration::from_secs(5),
+        ConfigStore::S3 { .. } => Duration::from_secs(60),
+    };
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            match reload_if_changed(&state).await {
+                Ok(true) => tracing::info!("configuration hot reloaded"),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "configuration hot reload failed; retaining current configuration")
+                }
+            }
+        }
+    });
+}
+pub async fn persist(state: &AppState, config: Config) -> Result<(), String> {
     let yaml = serde_yaml::to_string(&config).map_err(|e| e.to_string())?;
-    fs::write(&state.config_path, yaml).map_err(|e| e.to_string())?;
+    state.config_store.write(yaml).await?;
+    // Private admin mutations use this path, so their successful changes are live now
+    // instead of waiting for the next store poll.
     state.config.store(Arc::new(config));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppState, Config, ConfigStore, parse_s3_uri, reload_if_changed};
+    use arc_swap::ArcSwap;
+    use std::{fs, sync::Arc};
+    use tempfile::tempdir;
+
+    #[test]
+    fn parses_s3_uri() {
+        assert_eq!(
+            parse_s3_uri("s3://configs/prod/config.yaml").unwrap(),
+            ("configs".to_owned(), "prod/config.yaml".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_incomplete_s3_uri() {
+        assert!(parse_s3_uri("s3://configs").is_err());
+        assert!(parse_s3_uri("https://configs/key").is_err());
+    }
+
+    #[tokio::test]
+    async fn reloads_changed_local_configuration() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("config.yaml");
+        fs::write(&path, "tasks: {}\nllms: {}\n").unwrap();
+        let state = AppState {
+            config: Arc::new(ArcSwap::from_pointee(Config {
+                public_port: 8080,
+                admin_port: 9090,
+                tasks: Default::default(),
+                llms: Default::default(),
+            })),
+            config_store: ConfigStore::Local(path.clone()),
+            cache: Arc::new(crate::cache::moka::MokaCache::new()),
+            client: crate::client::groq::GroqClient::new().unwrap(),
+            public_api_key: None,
+            private_api_key: None,
+        };
+        assert!(!reload_if_changed(&state).await.unwrap());
+
+        fs::write(&path, "public_port: 8081\ntasks: {}\nllms: {}\n").unwrap();
+        assert!(reload_if_changed(&state).await.unwrap());
+        assert_eq!(state.config.load().public_port, 8081);
+    }
 }

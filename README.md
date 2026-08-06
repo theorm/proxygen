@@ -25,7 +25,21 @@ docker run --rm -p 8080:8080 \
 
 The container serves the public API at `http://localhost:8080/` and the admin UI/API at `/admin/` and `/admin/api/v1/...`. To persist admin configuration changes, mount a writable configuration file and set `CONFIG_PATH` to that mounted path, for example `-v "$PWD/config.yaml:/data/config.yaml" -e CONFIG_PATH=/data/config.yaml`.
 
-For Lambda, push the same image to Amazon ECR and create an **Image**-package Lambda function from it. Set `GROQ_API_KEY` (and any API keys) in the function configuration; no Lambda handler or `AWS_LAMBDA_EXEC_WRAPPER` is needed. The image sets `AWS_LWA_PORT=8080` and checks `/health` for readiness. Use the Lambda function URL, API Gateway, or an Application Load Balancer as the HTTP event source. Lambda's filesystem is read-only except `/tmp`, so either do not use the admin mutation endpoints or set `CONFIG_PATH` to a writable path under `/tmp` (changes do not persist across execution environments).
+### S3 configuration (optional)
+
+By default Proxygen reads and writes the local `CONFIG_PATH` (which defaults to `./config.yaml`). To store the configuration object in S3 instead, set `CONFIG_S3_URI` to `s3://bucket/key`; this takes precedence over `CONFIG_PATH`. For example:
+
+```sh
+CONFIG_S3_URI=s3://my-config-bucket/proxygen/config.yaml \
+AWS_REGION=eu-west-1 \
+cargo run -- --admin-on-main-port
+```
+
+The S3 backend uses the standard AWS credential provider chain. Its role or credentials need `s3:GetObject` and `s3:PutObject` permission for the configured object. Admin mutations write the updated YAML back to that same object.
+
+Configuration hot reload is enabled by default: Proxygen checks a local configuration file every five seconds and an S3 object every minute, atomically applying a valid changed configuration. A failed fetch or invalid YAML is logged and the last known-good configuration remains active. Private admin API mutations update the active configuration immediately after the backend write succeeds; they do not wait for polling. The authenticated reload endpoint remains available for an immediate external-store check. Listener ports are chosen at startup, so changing `public_port` or `admin_port` still requires a restart.
+
+For Lambda, push the same image to Amazon ECR and create an **Image**-package Lambda function from it. Set `GROQ_API_KEY` (and any API keys) in the function configuration; no Lambda handler or `AWS_LAMBDA_EXEC_WRAPPER` is needed. The image sets `AWS_LWA_PORT=8080` and checks `/health` for readiness. Use the Lambda function URL, API Gateway, or an Application Load Balancer as the HTTP event source. Lambda's filesystem is read-only except `/tmp`, so use `CONFIG_S3_URI` with an execution role that can read and write the object when admin mutations must survive across execution environments.
 
 Each commit pushed to `main` triggers [the container-image workflow](.github/workflows/container-image.yml). It builds an `linux/amd64` image archive and uploads `proxygen-image-<commit SHA>` as a GitHub Actions artifact. Download it and load it with `docker load --input proxygen-image.tar`; it is intentionally an artifact, not a registry publish. Build the image as `linux/arm64` yourself before deploying an arm64 Lambda function.
 
@@ -67,4 +81,4 @@ For local development, copy `.env.example` to `.env` and set the values there. T
 curl http://localhost:8080/textgen/summarize -H 'content-type: application/json' -H 'X-API-Key: your-public-or-private-key' -d '["A long item to summarize"]'
 ```
 
-Config mutations use an atomic in-memory configuration swap after persisting `config.yaml`. The current disk write is direct rather than temp-file rename; use a writable, durable configuration volume in production.
+Config mutations update memory only after the configured backend successfully accepts the YAML. The local file write is direct rather than temp-file rename; use a writable, durable configuration volume in production.

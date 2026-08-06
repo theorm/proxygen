@@ -1,5 +1,5 @@
 pub mod ui;
-use crate::config::{AppState, LlmConfig, TaskConfig, load_config, persist};
+use crate::config::{AppState, LlmConfig, TaskConfig, persist, reload_if_changed};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -57,7 +57,8 @@ async fn create_task(
         };
         c.tasks.insert(id, v);
         Ok(())
-    })?;
+    })
+    .await?;
     Ok(StatusCode::CREATED)
 }
 async fn update_task(
@@ -68,7 +69,8 @@ async fn update_task(
     mutate(&s, |c| {
         c.tasks.insert(id, v);
         Ok(())
-    })?;
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn delete_task(
@@ -80,7 +82,8 @@ async fn delete_task(
             .remove(&id)
             .map(|_| ())
             .ok_or("task not found".into())
-    })?;
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn create_llm(
@@ -94,7 +97,8 @@ async fn create_llm(
         };
         c.llms.insert(id, v);
         Ok(())
-    })?;
+    })
+    .await?;
     Ok(StatusCode::CREATED)
 }
 async fn update_llm(
@@ -105,7 +109,8 @@ async fn update_llm(
     mutate(&s, |c| {
         c.llms.insert(id, v);
         Ok(())
-    })?;
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn delete_llm(
@@ -114,20 +119,21 @@ async fn delete_llm(
 ) -> Result<StatusCode, (StatusCode, String)> {
     mutate(&s, |c| {
         c.llms.remove(&id).map(|_| ()).ok_or("llm not found".into())
-    })?;
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 async fn reload(State(s): State<AppState>) -> Result<StatusCode, (StatusCode, String)> {
-    persist(&s, load_config(&s.config_path).map_err(bad)?).map_err(bad)?;
+    reload_if_changed(&s).await.map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
-fn mutate(
+async fn mutate(
     f: &AppState,
     change: impl FnOnce(&mut crate::config::Config) -> Result<(), String>,
 ) -> Result<(), (StatusCode, String)> {
     let mut config = (*f.config.load_full()).clone();
     change(&mut config).map_err(bad)?;
-    persist(f, config).map_err(bad)
+    persist(f, config).await.map_err(bad)
 }
 fn bad(e: String) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, e)

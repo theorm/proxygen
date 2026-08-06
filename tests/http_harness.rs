@@ -9,7 +9,7 @@ use proxygen::{
     api_admin, api_public,
     cache::{CacheProvider, moka::MokaCache},
     client::groq::GroqClient,
-    config::{AppState, Config},
+    config::{AppState, Config, ConfigStore},
 };
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -32,7 +32,7 @@ fn harness(public_api_key: Option<&str>, private_api_key: Option<&str>) -> Harne
                 tasks: Default::default(),
                 llms: Default::default(),
             })),
-            config_path: temp_dir.path().join("config.yaml"),
+            config_store: ConfigStore::Local(temp_dir.path().join("config.yaml")),
             cache,
             client: GroqClient::new().expect("create HTTP client"),
             public_api_key: public_api_key.map(str::to_owned),
@@ -145,7 +145,7 @@ async fn admin_api_requires_authentication_and_persists_task_changes() {
     let created = app.clone().oneshot(request).await.unwrap();
     assert_eq!(created.status(), StatusCode::CREATED);
     assert!(
-        std::fs::read_to_string(&harness.state.config_path)
+        std::fs::read_to_string(temp_dir_config_path(&harness.state))
             .expect("read persisted configuration")
             .contains("summarize")
     );
@@ -156,6 +156,13 @@ async fn admin_api_requires_authentication_and_persists_task_changes() {
         .unwrap();
     let tasks = app.oneshot(request).await.unwrap();
     assert_eq!(tasks.status(), StatusCode::OK);
+}
+
+fn temp_dir_config_path(state: &AppState) -> &std::path::Path {
+    match &state.config_store {
+        ConfigStore::Local(path) => path,
+        ConfigStore::S3 { .. } => panic!("test harness uses a local config store"),
+    }
 }
 
 #[tokio::test]

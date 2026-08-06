@@ -4,7 +4,7 @@ use proxygen::{
     api_admin, api_public,
     cache::{CacheProvider, moka::MokaCache},
     client::groq::GroqClient,
-    config::{AppState, load_config},
+    config::{AppState, ConfigStore, load_config, start_hot_reload},
 };
 use std::{env, path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
@@ -16,7 +16,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config_path = env::var("CONFIG_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|_| "config.yaml".into());
-    let config = load_config(&config_path)?;
+    let config_store = ConfigStore::from_environment(config_path).await?;
+    let config = load_config(&config_store).await?;
     // Lambda Web Adapter uses AWS_LWA_PORT (8080 by default); PORT also works for other hosts.
     let public_port = env::var("PORT")
         .or_else(|_| env::var("AWS_LWA_PORT"))
@@ -29,12 +30,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = GroqClient::new()?;
     let state = AppState {
         config: Arc::new(ArcSwap::from_pointee(config)),
-        config_path,
+        config_store,
         cache,
         client,
         public_api_key: env::var("PUBLIC_API_KEY").ok(),
         private_api_key: env::var("PRIVATE_API_KEY").ok(),
     };
+    start_hot_reload(state.clone());
     let public = api_public::router(state.clone());
     let admin = api_admin::router(state);
     let public_listener = TcpListener::bind(("0.0.0.0", public_port)).await?;
