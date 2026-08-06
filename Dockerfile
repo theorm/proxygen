@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1
+
+# --- uncomment to enable lambda-adapter ---
+# FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.0.0 AS lambda-adapter
+
+FROM rust:1-bookworm AS builder
+WORKDIR /build
+
+# OpenSSL headers are required by a few transitive build dependencies.
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY static_ui ./static_ui
+RUN cargo build --locked --release
+
+FROM debian:bookworm-slim
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home proxygen
+
+# The adapter is inactive outside Lambda, so this image also runs as a regular
+# HTTP server with `docker run` or on another container platform.
+# --- uncomment to enable lambda-adapter ---
+# COPY --from=lambda-adapter /lambda-adapter /opt/extensions/lambda-adapter
+COPY --from=builder /build/target/release/proxygen /usr/local/bin/proxygen
+COPY config.yaml ./config.yaml
+
+USER proxygen
+ENV PORT=8080 \
+    CONFIG_PATH=/app/config.yaml \
+    AWS_LWA_PORT=8080 \
+    AWS_LWA_READINESS_CHECK_PATH=/health
+
+EXPOSE 8080
+
+# Lambda accepts only one listener; mounting the admin API under the public
+# listener keeps the exact same image usable as an ordinary HTTP service.
+CMD ["/usr/local/bin/proxygen", "--admin-on-main-port"]

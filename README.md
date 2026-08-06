@@ -8,6 +8,27 @@ To serve the admin UI and API from the public listener instead, run `cargo run -
 
 The public listener honors `PORT`, then `AWS_LWA_PORT`, then `public_port`; configure LWA to forward to that same port, normally `8080`. The outbound `reqwest` client is initialized once during cold start and shared by all requests, retaining TCP/TLS connections. Egress is capped at 256 simultaneous provider calls per execution environment to leave file descriptors available for LWA and inbound traffic; excess requests wait asynchronously rather than opening more sockets. The response cache has a 32 MiB JSON-weighted limit. At 512 MB this is deliberately I/O-oriented and uses Tokio's single-thread runtime. Increase Lambda memory when TLS handshakes, transforms, or JSON processing become CPU-bound. The release profile enables Thin LTO, symbol stripping, and abort-on-panic to reduce deployment/cold-start overhead.
 
+### Container image
+
+The repository's `Dockerfile` produces one image for both ordinary container hosting and AWS Lambda. It embeds Lambda Web Adapter 1.0.0; outside Lambda the adapter remains inactive and the application runs as a normal HTTP server.
+
+Build and run it locally:
+
+```sh
+docker build -t proxygen:local .
+docker run --rm -p 8080:8080 \
+  -e GROQ_API_KEY=your-key \
+  -e PUBLIC_API_KEY=your-public-key \
+  -e PRIVATE_API_KEY=your-private-key \
+  proxygen:local
+```
+
+The container serves the public API at `http://localhost:8080/` and the admin UI/API at `/admin/` and `/admin/api/v1/...`. To persist admin configuration changes, mount a writable configuration file and set `CONFIG_PATH` to that mounted path, for example `-v "$PWD/config.yaml:/data/config.yaml" -e CONFIG_PATH=/data/config.yaml`.
+
+For Lambda, push the same image to Amazon ECR and create an **Image**-package Lambda function from it. Set `GROQ_API_KEY` (and any API keys) in the function configuration; no Lambda handler or `AWS_LAMBDA_EXEC_WRAPPER` is needed. The image sets `AWS_LWA_PORT=8080` and checks `/health` for readiness. Use the Lambda function URL, API Gateway, or an Application Load Balancer as the HTTP event source. Lambda's filesystem is read-only except `/tmp`, so either do not use the admin mutation endpoints or set `CONFIG_PATH` to a writable path under `/tmp` (changes do not persist across execution environments).
+
+Each commit pushed to `main` triggers [the container-image workflow](.github/workflows/container-image.yml). It builds an `linux/amd64` image archive and uploads `proxygen-image-<commit SHA>` as a GitHub Actions artifact. Download it and load it with `docker load --input proxygen-image.tar`; it is intentionally an artifact, not a registry publish. Build the image as `linux/arm64` yourself before deploying an arm64 Lambda function.
+
 Requires a current stable Rust toolchain. The repository selects the stable toolchain and installs `rustfmt` and Clippy automatically. Verify with `cargo fmt --check && cargo clippy --all-targets -- -D warnings`.
 
 ## Formatting
