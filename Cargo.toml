@@ -36,7 +36,7 @@ utoipa-swagger-ui = { version = "=9.0.2", features = ["axum"] }
 tempfile = "=3.23.0"
 
 [profile.release]
-codegen-units = 1
+codegen-units = 16
 lto = "thin"
 panic = "abort"
 strip = "symbols"

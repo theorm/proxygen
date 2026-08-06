@@ -35,7 +35,7 @@ ENV RUSTFLAGS="-C link-arg=-fuse-ld=lld"
 # commits.
 COPY --from=planner /build/recipe.json recipe.json
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo chef cook --release --recipe-path recipe.json
+    cargo chef cook --release --features lambda --bin proxygen --recipe-path recipe.json
 
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
