@@ -3,16 +3,9 @@
 # Cargo Lambda emits the bootstrap consumed by the AWS Lambda custom runtime.
 FROM ghcr.io/cargo-lambda/cargo-lambda:1.9.1 AS cargo-lambda
 
-# Build the dependency graph separately from the application. This means code
-# changes retain the expensive downloaded/compiled dependency layer.
-FROM lukemathwalker/cargo-chef:0.1.77-rust-1.97.1-bookworm AS chef
-
-FROM chef AS planner
-WORKDIR /build
-COPY . .
-RUN cargo chef prepare --recipe-path recipe.json
-
-FROM chef AS builder
+# Cargo Lambda's image provides the CLI; this image supplies the pinned Rust
+# toolchain used for the actual compilation.
+FROM lukemathwalker/cargo-chef:0.1.77-rust-1.97.1-bookworm AS builder
 WORKDIR /build
 COPY --from=cargo-lambda /cargo-lambda/cargo-lambda /usr/local/cargo/bin/cargo-lambda
 
@@ -21,6 +14,11 @@ COPY --from=cargo-lambda /cargo-lambda/cargo-lambda /usr/local/cargo/bin/cargo-l
 # build.rs.
 ARG GIT_HASH=unknown
 ENV GIT_HASH=${GIT_HASH}
+
+# Avoid rust-toolchain.toml's development-only rustfmt and clippy components
+# being installed during image builds. The base image already contains this
+# exact compiler version.
+ENV RUSTUP_TOOLCHAIN=1.97.1
 
 # OpenSSL headers are required by a few transitive build dependencies. Zig is
 # Cargo Lambda's default compiler and links a Lambda-compatible executable;
@@ -38,16 +36,13 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTFLAGS="-C link-arg=-fuse-ld=lld"
 
-# `recipe.json` only changes when Cargo dependency metadata changes. BuildKit
-# can therefore reuse this layer through the GitHub Actions cache on source-only
-# commits.
-COPY --from=planner /build/recipe.json recipe.json
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo chef cook --release --features lambda --bin proxygen --recipe-path recipe.json
-
 COPY Cargo.toml Cargo.lock ./
+COPY build.rs ./
 COPY src ./src
 COPY static_ui ./static_ui
+# Cargo Lambda's Zig-based target and flags differ from cargo-chef's plain
+# Cargo build, so a chef warm-up would not share compiled dependencies. These
+# persistent mounts instead retain artifacts from the exact Lambda invocation.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     cargo lambda build --locked --release --bin proxygen --features lambda \
