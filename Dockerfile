@@ -41,7 +41,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY static_ui ./static_ui
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo lambda build --locked --release --bin proxygen --features lambda --compiler cargo
+    cargo lambda build --locked --release --bin proxygen --features lambda
 
 FROM public.ecr.aws/lambda/provided:al2023
 
