@@ -32,6 +32,19 @@ cargo run -- --admin-on-main-port
 
 The S3 backend uses the standard AWS credential provider chain. Its role or credentials need `s3:GetObject` and `s3:PutObject` permission for the configured object. Admin mutations write the updated YAML back to that same object.
 
+### DynamoDB response cache (optional)
+
+By default responses are cached in-process. Set `DYNAMODB_CACHE_TABLE` to add a shared DynamoDB second layer: Proxygen checks Moka memory first, then DynamoDB on a memory miss, and writes successful responses to both. Without this setting it uses memory only. The table must have a string partition key named `cache_key`; Proxygen writes a JSON string `value` and a numeric Unix `expires_at`. Enable DynamoDB TTL on `expires_at` to remove expired items automatically (the application also treats expired items as misses). Cache keys are prefixed with `proxygen:` by default; set `DYNAMODB_CACHE_KEY_PREFIX` to isolate deployments sharing a table.
+
+```sh
+DYNAMODB_CACHE_TABLE=proxygen-cache \
+DYNAMODB_CACHE_KEY_PREFIX=production: \
+AWS_REGION=eu-west-1 \
+cargo run -- --admin-on-main-port
+```
+
+The application's role needs `dynamodb:GetItem` and `dynamodb:PutItem` for the table.
+
 Configuration hot reload is enabled by default: Proxygen checks a local configuration file every five seconds and an S3 object every minute, atomically applying a valid changed configuration. A failed fetch or invalid YAML is logged and the last known-good configuration remains active. Private admin API mutations update the active configuration immediately after the backend write succeeds; they do not wait for polling. The authenticated reload endpoint remains available for an immediate external-store check. Listener ports are chosen at startup, so changing `public_port` or `admin_port` still requires a restart.
 
 For Lambda, push the image to Amazon ECR and create an **Image**-package Lambda function from it. Set `GROQ_API_KEY` (and any API keys) in the function configuration; the image already contains the custom-runtime bootstrap, so no wrapper or listener configuration is required. Use the Lambda function URL, API Gateway HTTP API, or an Application Load Balancer as the HTTP event source. Lambda's filesystem is read-only except `/tmp`, so use `CONFIG_S3_URI` with an execution role that can read and write the object when admin mutations must survive across execution environments.

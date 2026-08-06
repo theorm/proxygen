@@ -1,4 +1,7 @@
-use crate::{config::AppState, transform::rhai_engine};
+use crate::{
+    config::{AppState, LlmConfig},
+    transform::rhai_engine,
+};
 use axum::{
     Json,
     extract::{Path, State},
@@ -24,15 +27,6 @@ pub async fn textgen(
         .cloned()
         .ok_or((StatusCode::NOT_FOUND, "unknown task".into()))?;
     let raw = Value::Array(inputs);
-    let mut hasher = Sha256::new();
-    hasher.update(task_id.as_bytes());
-    hasher.update(serde_json::to_vec(&raw).map_err(internal)?);
-    let key = format!("{:x}", hasher.finalize());
-    if task.cache_ttl_seconds > 0
-        && let Some(value) = state.cache.get(&key).await
-    {
-        return Ok(response(value, "HIT"));
-    }
     let inputs = match task.rhai_transform.as_deref() {
         Some(script) => rhai_engine::apply(script, raw).map_err(|e| {
             (
@@ -47,6 +41,12 @@ pub async fn textgen(
     let mut errors = Vec::new();
     for id in ids {
         if let Some(llm) = config.llms.get(&id) {
+            let key = cache_key(&id, llm, &task.system_prompt, &inputs).map_err(internal)?;
+            if task.cache_ttl_seconds > 0
+                && let Some(value) = state.cache.get(&key).await
+            {
+                return Ok(response(value, "HIT"));
+            }
             match state
                 .client
                 .complete(llm, &task.system_prompt, &inputs)
@@ -76,4 +76,64 @@ fn response(value: Value, cache: &'static str) -> (HeaderMap, Json<Value>) {
 }
 fn internal<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+/// Hashes the exact request content and provider identity that can affect an LLM response.
+fn cache_key(
+    llm_id: &str,
+    llm: &LlmConfig,
+    system_prompt: &str,
+    inputs: &Value,
+) -> Result<String, serde_json::Error> {
+    let request = serde_json::json!({
+        "llm_type": llm_id,
+        "base_url": llm.base_url,
+        "model": llm.model,
+        "system_prompt": system_prompt,
+        "inputs": inputs,
+    });
+    let mut hasher = Sha256::new();
+    hasher.update(serde_json::to_vec(&request)?);
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cache_key;
+    use crate::config::LlmConfig;
+    use serde_json::json;
+
+    fn llm(model: &str) -> LlmConfig {
+        LlmConfig {
+            base_url: "https://api.example.test/v1".to_owned(),
+            api_key_env: "LLM_API_KEY".to_owned(),
+            model: model.to_owned(),
+            timeout_seconds: 20,
+        }
+    }
+
+    #[test]
+    fn cache_key_includes_llm_request_and_identity() {
+        let request = json!(["transformed input"]);
+        let key = cache_key("primary", &llm("model-a"), "system prompt", &request).unwrap();
+
+        assert_ne!(
+            key,
+            cache_key(
+                "primary",
+                &llm("model-a"),
+                "system prompt",
+                &json!(["raw input"])
+            )
+            .unwrap()
+        );
+        assert_ne!(
+            key,
+            cache_key("secondary", &llm("model-a"), "system prompt", &request).unwrap()
+        );
+        assert_ne!(
+            key,
+            cache_key("primary", &llm("model-b"), "system prompt", &request).unwrap()
+        );
+    }
 }

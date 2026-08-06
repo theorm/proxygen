@@ -1,8 +1,7 @@
 use arc_swap::ArcSwap;
 use axum::{Router, routing::get};
 use proxygen::{
-    api_admin, api_public,
-    cache::{CacheProvider, moka::MokaCache},
+    api_admin, api_public, cache,
     client::groq::GroqClient,
     config::{AppState, ConfigStore, load_config, start_hot_reload},
 };
@@ -23,7 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let configured_public_port = config.public_port;
     #[cfg(not(feature = "lambda"))]
     let configured_admin_port = config.admin_port;
-    let cache: Arc<dyn CacheProvider> = Arc::new(MokaCache::new());
+    let cache = cache::from_environment().await?;
     let client = GroqClient::new()?;
     let state = AppState {
         config: Arc::new(ArcSwap::from_pointee(config)),
