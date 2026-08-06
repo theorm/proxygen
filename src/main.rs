@@ -1,4 +1,5 @@
 use arc_swap::ArcSwap;
+use axum::{Router, routing::get};
 use proxygen::{
     api_admin, api_public,
     cache::{CacheProvider, moka::MokaCache},
@@ -22,6 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|port| port.parse().ok())
         .unwrap_or(config.public_port);
+    let admin_on_main_port = env::args().skip(1).any(|arg| arg == "--admin-on-main-port");
     let admin_port = config.admin_port;
     let cache: Arc<dyn CacheProvider> = Arc::new(MokaCache::new());
     let client = GroqClient::new()?;
@@ -35,6 +37,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let public = api_public::router(state.clone());
     let admin = api_admin::router(state);
     let public_listener = TcpListener::bind(("0.0.0.0", public_port)).await?;
+    if admin_on_main_port {
+        let app = Router::new()
+            .merge(public)
+            .route(
+                "/admin",
+                get(|| async { axum::response::Redirect::permanent("/admin/") }),
+            )
+            .route("/admin/", get(api_admin::ui::asset))
+            .nest("/admin", admin);
+        tracing::info!(public_port, admin_path = "/admin", "proxy server started");
+        axum::serve(public_listener, app).await?;
+        return Ok(());
+    }
     let admin_listener = TcpListener::bind(("0.0.0.0", admin_port)).await?;
     tracing::info!(public_port, admin_port, "proxy servers started");
     tokio::try_join!(

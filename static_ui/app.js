@@ -72,8 +72,8 @@ function App() {
   const load = async () => {
     try {
       setData({
-        tasks: await api("/api/v1/tasks"),
-        llms: await api("/api/v1/llms"),
+        tasks: await api("api/v1/tasks"),
+        llms: await api("api/v1/llms"),
       });
       setErr("");
     } catch (e) {
@@ -97,7 +97,7 @@ function App() {
     let id = selected || window.prompt(`New ${tab.slice(0, -1)} identifier:`);
     if (!id) return;
     try {
-      await api(`/api/v1/${tab}/${encodeURIComponent(id)}`, {
+      await api(`api/v1/${tab}/${encodeURIComponent(id)}`, {
         method: selected ? "PUT" : "POST",
         body: JSON.stringify(v),
       });
@@ -109,7 +109,7 @@ function App() {
   };
   const del = async () => {
     if (confirm(`Delete ${selected}?`)) {
-      await api(`/api/v1/${tab}/${encodeURIComponent(selected)}`, {
+      await api(`api/v1/${tab}/${encodeURIComponent(selected)}`, {
         method: "DELETE",
       });
       setSelected("");

@@ -1,7 +1,9 @@
 use arc_swap::ArcSwap;
 use axum::{
+    Router,
     body::Body,
     http::{Request, StatusCode, header},
+    routing::get,
 };
 use proxygen::{
     api_admin, api_public,
@@ -81,4 +83,70 @@ async fn admin_api_requires_authentication_and_persists_task_changes() {
         .unwrap();
     let tasks = app.oneshot(request).await.unwrap();
     assert_eq!(tasks.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_can_be_mounted_under_the_public_port() {
+    let harness = harness(Some("test-token"));
+    let app = Router::new()
+        .merge(api_public::router(harness.state.clone()))
+        .route(
+            "/admin",
+            get(|| async { axum::response::Redirect::permanent("/admin/") }),
+        )
+        .route("/admin/", get(api_admin::ui::asset))
+        .nest("/admin", api_admin::router(harness.state));
+
+    let health = app
+        .clone()
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let admin_ui = app
+        .clone()
+        .oneshot(
+            Request::get("/admin/")
+                .header(header::AUTHORIZATION, "Bearer test-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_ui.status(), StatusCode::OK);
+
+    let admin_stylesheet = app
+        .clone()
+        .oneshot(
+            Request::get("/admin/style.css")
+                .header(header::AUTHORIZATION, "Bearer test-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_stylesheet.status(), StatusCode::OK);
+
+    let admin_script = app
+        .clone()
+        .oneshot(
+            Request::get("/admin/app.js")
+                .header(header::AUTHORIZATION, "Bearer test-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_script.status(), StatusCode::OK);
+
+    let admin = app
+        .oneshot(
+            Request::get("/admin/api/v1/tasks")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin.status(), StatusCode::UNAUTHORIZED);
 }

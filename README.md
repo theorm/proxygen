@@ -2,6 +2,8 @@
 
 Rust LLM proxy and configuration gateway. Run with `cargo run`; the public API listens on `8080` and the admin UI/API on `9090` by default.
 
+To serve the admin UI and API from the public listener instead, run `cargo run -- --admin-on-main-port`. The admin UI is then available at `/admin/` and its API at `/admin/api/v1/...`; the separate admin listener is not started.
+
 ## AWS Lambda Web Adapter
 
 The public listener honors `PORT`, then `AWS_LWA_PORT`, then `public_port`; configure LWA to forward to that same port, normally `8080`. The outbound `reqwest` client is initialized once during cold start and shared by all requests, retaining TCP/TLS connections. Egress is capped at 256 simultaneous provider calls per execution environment to leave file descriptors available for LWA and inbound traffic; excess requests wait asynchronously rather than opening more sockets. The response cache has a 32 MiB JSON-weighted limit. At 512 MB this is deliberately I/O-oriented and uses Tokio's single-thread runtime. Increase Lambda memory when TLS handshakes, transforms, or JSON processing become CPU-bound. The release profile enables Thin LTO, symbol stripping, and abort-on-panic to reduce deployment/cold-start overhead.

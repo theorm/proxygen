@@ -7,7 +7,11 @@ use rust_embed::RustEmbed;
 #[folder = "static_ui/"]
 struct Assets;
 pub async fn asset(uri: axum::http::Uri) -> impl IntoResponse {
-    let path = uri.path().trim_start_matches('/');
+    let path = uri
+        .path()
+        .strip_prefix("/admin")
+        .unwrap_or(uri.path())
+        .trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     match Assets::get(path) {
         Some(file) => {
