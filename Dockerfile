@@ -5,8 +5,7 @@
 
 # Build the dependency graph separately from the application. This means code
 # changes retain the expensive downloaded/compiled dependency layer.
-FROM rust:1-bookworm AS chef
-RUN cargo install cargo-chef --locked
+FROM lukemathwalker/cargo-chef:latest-rust-bookworm AS chef
 
 FROM chef AS planner
 WORKDIR /build
@@ -22,21 +21,26 @@ WORKDIR /build
 ARG GIT_HASH=unknown
 ENV GIT_HASH=${GIT_HASH}
 
-# OpenSSL headers are required by a few transitive build dependencies.
+# OpenSSL headers are required by a few transitive build dependencies. `lld`
+# shortens the final release link, which is otherwise a substantial part of
+# source-only rebuilds.
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y pkg-config libssl-dev \
+    && apt-get install --no-install-recommends -y pkg-config libssl-dev lld \
     && rm -rf /var/lib/apt/lists/*
+ENV RUSTFLAGS="-C link-arg=-fuse-ld=lld"
 
 # `recipe.json` only changes when Cargo dependency metadata changes. BuildKit
 # can therefore reuse this layer through the GitHub Actions cache on source-only
 # commits.
 COPY --from=planner /build/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo chef cook --release --recipe-path recipe.json
 
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY static_ui ./static_ui
-RUN cargo build --locked --release
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --locked --release
 
 FROM debian:bookworm-slim
 WORKDIR /app
