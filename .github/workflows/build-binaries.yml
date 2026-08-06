@@ -1,0 +1,71 @@
+name: Build Linux binaries
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  standard-linux:
+    name: Standard Linux binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: standard-linux
+
+      - name: Build standard Linux binary
+        run: cargo build --locked --release --bin proxygen
+        env:
+          GIT_HASH: ${{ github.sha }}
+
+      # GitHub downloads artifacts as ZIP archives. Supplying the executable
+      # directly keeps the archive's root clean and avoids an extra wrapper.
+      - name: Upload standard Linux binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxygen-linux-x86_64-latest
+          path: target/release/proxygen
+          if-no-files-found: error
+
+  lambda-arm64:
+    name: ARM64 Lambda binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust and Cargo Lambda
+        uses: moonrepo/setup-rust@v1
+        with:
+          toolchain: 1.97.1
+          bins: cargo-lambda
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v1
+        with:
+          version: 0.14.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lambda-arm64
+
+      - name: Build ARM64 Lambda bootstrap
+        run: cargo lambda build --locked --release --bin proxygen --features lambda --arm64
+        env:
+          GIT_HASH: ${{ github.sha }}
+
+      # The artifact ZIP contains `bootstrap` at its root, so it can be
+      # uploaded directly to an ARM64 `provided.al2023` Lambda function.
+      - name: Upload Lambda deployment ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: proxygen-lambda-arm64-latest
+          path: target/lambda/proxygen/bootstrap
+          if-no-files-found: error

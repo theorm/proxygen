@@ -6,16 +6,12 @@ To serve the admin UI and API from the public listener instead, run `cargo run -
 
 ## AWS Lambda
 
-The image uses Cargo Lambda and `lambda_http` to run the Axum router as a native Lambda custom runtime. It accepts API Gateway HTTP API, Application Load Balancer, and Lambda Function URL events without a web adapter. The outbound `reqwest` client is initialized once during cold start and shared by all requests, retaining TCP/TLS connections. Egress is capped at 256 simultaneous provider calls per execution environment to leave file descriptors available for Lambda runtime traffic and inbound requests; excess requests wait asynchronously rather than opening more sockets. The response cache has a 32 MiB JSON-weighted limit. At 512 MB this is deliberately I/O-oriented and uses Tokio's single-thread runtime. Increase Lambda memory when TLS handshakes, transforms, or JSON processing become CPU-bound. The release profile enables Thin LTO, symbol stripping, and abort-on-panic to reduce deployment/cold-start overhead.
+Cargo Lambda and `lambda_http` run the Axum router as a native Lambda custom runtime. It accepts API Gateway HTTP API, Application Load Balancer, and Lambda Function URL events without a web adapter. The outbound `reqwest` client is initialized once during cold start and shared by all requests, retaining TCP/TLS connections. Egress is capped at 256 simultaneous provider calls per execution environment to leave file descriptors available for Lambda runtime traffic and inbound requests; excess requests wait asynchronously rather than opening more sockets. The response cache has a 32 MiB JSON-weighted limit. At 512 MB this is deliberately I/O-oriented and uses Tokio's single-thread runtime. Increase Lambda memory when TLS handshakes, transforms, or JSON processing become CPU-bound. The release profile enables Thin LTO, symbol stripping, and abort-on-panic to reduce deployment/cold-start overhead.
 
-### Container image
-
-The repository's `Dockerfile` produces an AWS Lambda container image. It compiles the `lambda` feature with Cargo Lambda and copies the generated `bootstrap` into the Amazon Linux 2023 custom-runtime base image.
-
-Build it locally:
+Build the ARM64 Lambda deployment archive locally with:
 
 ```sh
-docker build -t proxygen:local .
+cargo lambda build --locked --release --bin proxygen --features lambda --arm64 --output-format zip
 ```
 
 For ordinary local HTTP development, use `cargo run -- --admin-on-main-port`; it serves the public API at `http://localhost:8080/` and the admin UI/API at `/admin/` and `/admin/api/v1/...`. Use `cargo lambda watch` to emulate the Lambda Runtime API locally.
@@ -47,9 +43,9 @@ The application's role needs `dynamodb:GetItem` and `dynamodb:PutItem` for the t
 
 Configuration hot reload is enabled by default: Proxygen checks a local configuration file every five seconds and an S3 object every minute, atomically applying a valid changed configuration. A failed fetch or invalid YAML is logged and the last known-good configuration remains active. Private admin API mutations update the active configuration immediately after the backend write succeeds; they do not wait for polling. The authenticated reload endpoint remains available for an immediate external-store check. Listener ports are chosen at startup, so changing `public_port` or `admin_port` still requires a restart.
 
-For Lambda, push the image to Amazon ECR and create an **Image**-package Lambda function from it. Set `GROQ_API_KEY` (and any API keys) in the function configuration; the image already contains the custom-runtime bootstrap, so no wrapper or listener configuration is required. Use the Lambda function URL, API Gateway HTTP API, or an Application Load Balancer as the HTTP event source. Lambda's filesystem is read-only except `/tmp`, so use `CONFIG_S3_URI` with an execution role that can read and write the object when admin mutations must survive across execution environments.
+For Lambda, create a ZIP-package function using the `provided.al2023` runtime and ARM64 architecture, then upload the `proxygen-lambda-arm64-<commit SHA>` workflow artifact directly. It contains the required `bootstrap` executable at the ZIP root. Set `GROQ_API_KEY` (and any API keys) in the function configuration. Use the Lambda function URL, API Gateway HTTP API, or an Application Load Balancer as the HTTP event source. Lambda's filesystem is read-only except `/tmp`, so use `CONFIG_S3_URI` with an execution role that can read and write the object when admin mutations must survive across execution environments.
 
-Each commit pushed to `main` triggers [the container-image workflow](.github/workflows/container-image.yml). It builds an `linux/amd64` image archive and uploads `proxygen-image-<commit SHA>` as a GitHub Actions artifact. Download it and load it with `docker load --input proxygen-image.tar`; it is intentionally an artifact, not a registry publish. Build the image as `linux/arm64` yourself before deploying an arm64 Lambda function.
+Each commit pushed to `main` triggers [the binary workflow](.github/workflows/build-binaries.yml). It runs two jobs in parallel: `proxygen-linux-x86_64-<commit SHA>` contains the standard Linux executable without Lambda support, and `proxygen-lambda-arm64-<commit SHA>` is ready to upload to an ARM64 Lambda function.
 
 Requires a current stable Rust toolchain. The repository selects the stable toolchain and installs `rustfmt` and Clippy automatically. Verify with `cargo fmt --check && cargo clippy --all-targets -- -D warnings`.
 
