@@ -73,7 +73,7 @@ jobs:
       - name: Install Rust and Cargo Lambda
         uses: moonrepo/setup-rust@v1
         with:
-          toolchain: 1.97.1
+          channel: 1.97.1
           bins: cargo-lambda
 
       # Install the Zig project's own packaged toolchain instead of relying on
