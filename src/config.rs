@@ -203,6 +203,16 @@ fn normalize_transform_scripts(config: &mut Config) {
         if script.contains("\\n") {
             *script = script.replace("\\n", "\n");
         }
+        // Trailing whitespace on a line, or a leading/trailing blank line, makes
+        // serde_yaml/libyaml fall back to a quoted flow scalar instead of a
+        // multiline literal block (`|-`), which is what produces one-liner output.
+        *script = script
+            .lines()
+            .map(|line| line.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_matches('\n')
+            .to_owned();
     }
 }
 
@@ -234,6 +244,30 @@ mod tests {
                 llm_id: "llm".into(),
                 fallback_llm_ids: vec![],
                 rhai_transform: Some("fn transform(item) {\\n  item\\n}".into()),
+                sample_input: None,
+                cache_ttl_seconds: 0,
+            })]
+            .into(),
+            llms: Default::default(),
+        };
+
+        let mut config = config;
+        normalize_transform_scripts(&mut config);
+        let yaml = serde_yaml::to_string(&config).expect("serialize config");
+        assert!(yaml.contains("rhai_transform: |-\n      fn transform(item) {\n        item\n      }"));
+        assert_eq!(serde_yaml::from_str::<Config>(&yaml).unwrap(), config);
+    }
+
+    #[test]
+    fn serializes_transforms_with_leading_blank_line_and_trailing_whitespace_as_yaml_blocks() {
+        let config = Config {
+            public_port: 8080,
+            admin_port: 9090,
+            tasks: [("task".to_owned(), TaskConfig {
+                system_prompt: "system".into(),
+                llm_id: "llm".into(),
+                fallback_llm_ids: vec![],
+                rhai_transform: Some("\nfn transform(item) {   \n  item\n}\n".into()),
                 sample_input: None,
                 cache_ttl_seconds: 0,
             })]
