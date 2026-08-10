@@ -4,7 +4,7 @@ use aws_sdk_dynamodb::{Client, types::AttributeValue};
 use serde_json::Value;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const CACHE_KEY_ATTRIBUTE: &str = "cache_key";
+const CACHE_KEY_ATTRIBUTE: &str = "key";
 const VALUE_ATTRIBUTE: &str = "value";
 const EXPIRES_AT_ATTRIBUTE: &str = "expires_at";
 
