@@ -48,7 +48,8 @@ const blankTask = () => ({
 });
 const blankLlm = () => ({
   base_url: "",
-  api_key_env: "",
+  api_key: null,
+  api_key_env: null,
   model: "",
   timeout_seconds: "",
 });
@@ -157,17 +158,27 @@ function TaskForm({ value, resetToken, llmIds, onSave, onTestTransform, taskId }
 
 function LlmForm({ value, resetToken, onSave }) {
   const [form, setForm] = useState(value);
-  useEffect(() => setForm(value), [value, resetToken]);
+  const [showApiKey, setShowApiKey] = useState(false);
+  useEffect(() => {
+    setForm(value);
+    setShowApiKey(false);
+  }, [value, resetToken]);
   const change = (field, next) => setForm({ ...form, [field]: next });
-  return html`<form onSubmit=${(e) => { e.preventDefault(); onSave(form); }}>
+  const save = () => onSave({
+    ...form,
+    api_key: form.api_key || null,
+    api_key_env: form.api_key_env || null,
+  });
+  return html`<form onSubmit=${(e) => { e.preventDefault(); save(); }}>
     <label>Base URL<input type="url" value=${form.base_url} onInput=${(e) => change("base_url", e.target.value)} required /></label>
     <div class="form-grid">
-      <label>API key environment variable<input value=${form.api_key_env} onInput=${(e) => change("api_key_env", e.target.value)} required /></label>
+      <label>API key <span class="secret-input"><input type=${showApiKey ? "text" : "password"} value=${form.api_key || ""} onInput=${(e) => change("api_key", e.target.value)} autocomplete="off" /><button type="button" onClick=${() => setShowApiKey(!showApiKey)} aria-pressed=${showApiKey}>${showApiKey ? "Hide" : "Show"}</button></span></label>
+      <label>API key environment variable <span class="optional">(optional)</span><input value=${form.api_key_env || ""} onInput=${(e) => change("api_key_env", e.target.value)} /></label>
       <label>Timeout (seconds)<input type="number" min="0" step="1" value=${form.timeout_seconds} onInput=${(e) => change("timeout_seconds", e.target.value === "" ? "" : Number(e.target.value))} required /></label>
     </div>
     <label>Model<input value=${form.model} onInput=${(e) => change("model", e.target.value)} required /></label>
     <button type="submit">Save</button>
-    <p>Use the name of the environment variable that holds this provider's API key.</p>
+    <p>Set an API key here, or provide an environment-variable name. When both are set, the API key is used.</p>
   </form>`;
 }
 
@@ -205,6 +216,9 @@ function App() {
       apiKey =
         window.prompt("Private API key (leave blank if no keys are configured):") || "";
     }
+    void api("/health")
+      .then(({ git_hash }) => console.info(`Proxygen git hash: ${git_hash}`))
+      .catch((error) => console.warn("Could not load Proxygen git hash:", error));
     load();
   }, []);
   const items = data[tab];

@@ -70,14 +70,14 @@ Use **Terminal → Run Task** (or **Tasks: Run Task** from the Command Palette) 
 - **Rust: test** — run the in-memory HTTP test suite.
 - **Rust: run** — start the service locally.
 
-The lint task is also configured as Rust Analyzer's check command, so diagnostics appear in the editor and Problems panel. To use the local provider configuration, copy `.env.example` to `.env`, set `GROQ_API_KEY`, and start **Rust: run**. Set `PUBLIC_API_KEY` and `PRIVATE_API_KEY` to protect the APIs.
+The lint task is also configured as Rust Analyzer's check command, so diagnostics appear in the editor and Problems panel. To use the local provider configuration, copy `.env.example` to `.env`, set `GROQ_API_KEY`, and start **Rust: run**. Set `PUBLIC_API_KEY` and `PRIVATE_API_KEY` to protect the APIs. An LLM's `api_key` takes precedence over its `api_key_env`; the public and private entries under `api_keys` take precedence over their corresponding environment variables.
 
 Public API documentation is available while the service is running:
 
 - Swagger UI: [http://localhost:8080/swagger-ui](http://localhost:8080/swagger-ui)
 - OpenAPI document: [http://localhost:8080/api-doc/openapi.json](http://localhost:8080/api-doc/openapi.json)
 
-Set `GROQ_API_KEY` for the supplied provider. `PUBLIC_API_KEY` can call public endpoints, while `PRIVATE_API_KEY` can call both public and admin endpoints. Send either key to public endpoints, or the private key to admin endpoints, in the `X-API-Key` header. When either key is configured, a missing private key disables admin access. The Swagger UI provides an **Authorize** control for entering either key. The admin UI asks for the private key on opening and stores it only in the current tab's JavaScript memory.
+Set an LLM's `api_key` for the supplied provider, or keep `api_key_env: GROQ_API_KEY` to read the key from the environment. `api_keys.public` can call public endpoints, while `api_keys.private` can call both public and admin endpoints; absent values fall back to `PUBLIC_API_KEY` and `PRIVATE_API_KEY`. Send either key to public endpoints, or the private key to admin endpoints, in the `X-API-Key` header. When either key is configured, a missing private key disables admin access. The Swagger UI provides an **Authorize** control for entering either key. The admin UI asks for the private key on opening and stores it only in the current tab's JavaScript memory.
 
 For local development, copy `.env.example` to `.env` and set the values there. The app loads `.env` at startup without overriding variables supplied by the shell or deployment environment.
 

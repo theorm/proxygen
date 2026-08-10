@@ -173,7 +173,8 @@ mod tests {
     fn llm(model: &str) -> LlmConfig {
         LlmConfig {
             base_url: "https://api.example.test/v1".to_owned(),
-            api_key_env: "LLM_API_KEY".to_owned(),
+            api_key: None,
+            api_key_env: Some("LLM_API_KEY".to_owned()),
             model: model.to_owned(),
             timeout_seconds: 20,
         }

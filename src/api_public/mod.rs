@@ -36,6 +36,7 @@ impl Modify for ApiKeySecurity {
 
 fn openapi() -> openapi::OpenApi {
     let mut openapi = ApiDoc::openapi();
+    openapi.info.version = GIT_HASH.to_owned();
     ApiKeySecurity.modify(&mut openapi);
     openapi
 }
@@ -77,10 +78,8 @@ async fn authorize(
     let supplied = headers
         .get("x-api-key")
         .and_then(|value| value.to_str().ok());
-    let configured_keys = [
-        state.public_api_key.as_deref(),
-        state.private_api_key.as_deref(),
-    ];
+    let api_keys = &state.config.load().api_keys;
+    let configured_keys = [api_keys.public.as_deref(), api_keys.private.as_deref()];
     if configured_keys.iter().all(|key| key.is_none())
         || configured_keys
             .iter()

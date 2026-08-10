@@ -2,7 +2,7 @@ use crate::config::LlmConfig;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{env, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 const MAX_OUTBOUND_REQUESTS: usize = 256;
 const MAX_IDLE_CONNECTIONS_PER_HOST: usize = 64;
@@ -65,8 +65,10 @@ impl GroqClient {
             .acquire_owned()
             .await
             .map_err(|_| "HTTP client shut down".to_string())?;
-        let key = env::var(&llm.api_key_env)
-            .map_err(|_| format!("missing environment variable {}", llm.api_key_env))?;
+        let key = llm
+            .api_key
+            .as_deref()
+            .ok_or_else(|| "LLM is missing api_key and api_key_env".to_owned())?;
         let user = serde_json::to_string(inputs).map_err(|e| e.to_string())?;
         let url = format!("{}/chat/completions", llm.base_url.trim_end_matches('/'));
         let body = ChatRequest {

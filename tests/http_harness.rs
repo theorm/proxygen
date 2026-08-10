@@ -10,7 +10,7 @@ use proxygen::{
     api_public::{self, textgen::task_history_key},
     cache::{CacheProvider, moka::MokaCache},
     client::groq::GroqClient,
-    config::{AppState, Config, ConfigStore},
+    config::{ApiKeys, AppState, Config, ConfigStore},
 };
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -32,12 +32,14 @@ fn harness(public_api_key: Option<&str>, private_api_key: Option<&str>) -> Harne
                 admin_port: 0,
                 tasks: Default::default(),
                 llms: Default::default(),
+                api_keys: ApiKeys {
+                    public: public_api_key.map(str::to_owned),
+                    private: private_api_key.map(str::to_owned),
+                },
             })),
             config_store: ConfigStore::Local(temp_dir.path().join("config.yaml")),
             cache,
             client: GroqClient::new().expect("create HTTP client"),
-            public_api_key: public_api_key.map(str::to_owned),
-            private_api_key: private_api_key.map(str::to_owned),
         },
         _temp_dir: temp_dir,
     }
@@ -108,6 +110,7 @@ async fn swagger_exposes_api_key_authorization() {
         .await
         .unwrap();
     let document: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(document["info"]["version"], proxygen::GIT_HASH);
     assert_eq!(
         document["components"]["securitySchemes"]["ApiKey"]["name"],
         "X-API-Key"

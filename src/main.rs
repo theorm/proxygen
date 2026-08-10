@@ -35,8 +35,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         config_store,
         cache,
         client,
-        public_api_key: env::var("PUBLIC_API_KEY").ok(),
-        private_api_key: env::var("PRIVATE_API_KEY").ok(),
     };
     start_hot_reload(state.clone());
     let public = api_public::router(state.clone());

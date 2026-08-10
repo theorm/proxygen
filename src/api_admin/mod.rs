@@ -45,10 +45,11 @@ async fn authorize(
     let supplied = headers
         .get("x-api-key")
         .and_then(|value| value.to_str().ok());
-    match &state.private_api_key {
+    let api_keys = &state.config.load().api_keys;
+    match &api_keys.private {
         Some(key) if supplied == Some(key.as_str()) => Ok(next.run(request).await),
         Some(_) => Err(StatusCode::UNAUTHORIZED),
-        None if state.public_api_key.is_some() => Err(StatusCode::UNAUTHORIZED),
+        None if api_keys.public.is_some() => Err(StatusCode::UNAUTHORIZED),
         None => Ok(next.run(request).await),
     }
 }

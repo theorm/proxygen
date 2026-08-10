@@ -1,3 +1,4 @@
 .env
 .codebase-memory
 target
+config.yaml

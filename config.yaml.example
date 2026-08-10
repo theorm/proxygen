@@ -1,5 +1,8 @@
 public_port: 8080
 admin_port: 9090
+api_keys:
+  public: null
+  private: null
 tasks:
   summarize:
     system_prompt: Summarize each item in the submitted JSON list clearly. **Important** Respond as a JSON list of strings.
@@ -25,6 +28,7 @@ tasks:
 llms:
   groq-primary:
     base_url: https://api.groq.com/openai/v1
+    api_key: null
     api_key_env: GROQ_API_KEY
     model: llama-3.3-70b-versatile
     timeout_seconds: 20

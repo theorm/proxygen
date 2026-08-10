@@ -12,8 +12,6 @@ pub struct AppState {
     pub config_store: ConfigStore,
     pub cache: Arc<dyn CacheProvider>,
     pub client: GroqClient,
-    pub public_api_key: Option<String>,
-    pub private_api_key: Option<String>,
 }
 
 /// Where the mutable YAML configuration is stored.
@@ -112,6 +110,29 @@ pub struct Config {
     pub tasks: BTreeMap<String, TaskConfig>,
     #[serde(default)]
     pub llms: BTreeMap<String, LlmConfig>,
+    #[serde(default)]
+    pub api_keys: ApiKeys,
+}
+
+/// API keys are stored with the mutable configuration so administrator edits retain them.
+/// When a value is absent, its corresponding environment variable remains a fallback.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeys {
+    pub public: Option<String>,
+    pub private: Option<String>,
+}
+
+impl ApiKeys {
+    fn fill_from_environment(&mut self) {
+        fill_from_environment(&mut self.public, "PUBLIC_API_KEY");
+        fill_from_environment(&mut self.private, "PRIVATE_API_KEY");
+    }
+}
+
+fn fill_from_environment(value: &mut Option<String>, variable: &str) {
+    if value.is_none() {
+        *value = std::env::var(variable).ok();
+    }
 }
 fn public_port() -> u16 {
     8080
@@ -135,16 +156,45 @@ pub struct TaskConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LlmConfig {
     pub base_url: String,
-    pub api_key_env: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
     pub model: String,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
 }
+
+impl LlmConfig {
+    fn resolve_api_key(&mut self, id: &str) -> Result<(), String> {
+        if self.api_key.is_none() {
+            self.api_key = self
+                .api_key_env
+                .as_deref()
+                .and_then(|variable| std::env::var(variable).ok());
+        }
+        self.validate_api_key(id)
+    }
+
+    fn validate_api_key(&self, id: &str) -> Result<(), String> {
+        (self.api_key.is_some() || self.api_key_env.is_some())
+            .then_some(())
+            .ok_or_else(|| format!("LLM {id} must specify either api_key or api_key_env"))
+    }
+}
+
 fn default_timeout() -> u64 {
     20
 }
 pub async fn load_config(store: &ConfigStore) -> Result<Config, String> {
-    serde_yaml::from_str(&store.read().await?).map_err(|e| e.to_string())
+    let mut config: Config =
+        serde_yaml::from_str(&store.read().await?).map_err(|e| e.to_string())?;
+    config.api_keys.fill_from_environment();
+    config
+        .llms
+        .iter_mut()
+        .try_for_each(|(id, llm)| llm.resolve_api_key(id))?;
+    Ok(config)
 }
 
 /// Loads the backing store and atomically swaps the live configuration when it changed.
@@ -185,6 +235,10 @@ pub fn start_hot_reload(state: AppState) {
     });
 }
 pub async fn persist(state: &AppState, mut config: Config) -> Result<(), String> {
+    config
+        .llms
+        .iter()
+        .try_for_each(|(id, llm)| llm.validate_api_key(id))?;
     normalize_transform_scripts(&mut config);
     let yaml = serde_yaml::to_string(&config).map_err(|e| e.to_string())?;
     state.config_store.write(yaml).await?;
@@ -252,6 +306,7 @@ mod tests {
             )]
             .into(),
             llms: Default::default(),
+            api_keys: Default::default(),
         };
 
         let mut config = config;
@@ -281,6 +336,7 @@ mod tests {
             )]
             .into(),
             llms: Default::default(),
+            api_keys: Default::default(),
         };
 
         let mut config = config;
@@ -309,12 +365,11 @@ mod tests {
                 admin_port: 9090,
                 tasks: Default::default(),
                 llms: Default::default(),
+                api_keys: Default::default(),
             })),
             config_store: ConfigStore::Local(path.clone()),
             cache: Arc::new(crate::cache::moka::MokaCache::new()),
             client: crate::client::groq::GroqClient::new().unwrap(),
-            public_api_key: None,
-            private_api_key: None,
         };
         assert!(!reload_if_changed(&state).await.unwrap());
 

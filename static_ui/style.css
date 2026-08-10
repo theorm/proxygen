@@ -74,6 +74,14 @@ form {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
 }
+.secret-input {
+  display: flex;
+  gap: 0.5rem;
+}
+.secret-input input {
+  min-width: 0;
+  flex: 1;
+}
 small,
 .optional {
   color: #94a3b8;
