@@ -6,7 +6,8 @@ use axum::{
     routing::get,
 };
 use proxygen::{
-    api_admin, api_public,
+    api_admin,
+    api_public::{self, textgen::task_history_key},
     cache::{CacheProvider, moka::MokaCache},
     client::groq::GroqClient,
     config::{AppState, Config, ConfigStore},
@@ -188,6 +189,54 @@ async fn admin_can_test_an_unsaved_transform() {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn admin_returns_a_limited_task_cache_history() {
+    let harness = harness(None, Some("private-key"));
+    harness.state.config.rcu(|config| {
+        let mut config = (**config).clone();
+        config.tasks.insert(
+            "summarize".to_owned(),
+            proxygen::config::TaskConfig {
+                system_prompt: "Summarize".to_owned(),
+                llm_id: "groq".to_owned(),
+                fallback_llm_ids: vec![],
+                rhai_transform: None,
+                sample_input: None,
+                cache_ttl_seconds: 60,
+            },
+        );
+        Arc::new(config)
+    });
+    harness
+        .state
+        .cache
+        .set(
+            &task_history_key("summarize"),
+            serde_json::json!([
+                {"request": [2], "response": {"text": "second"}},
+                {"request": [1], "response": {"text": "first"}}
+            ]),
+            60,
+        )
+        .await;
+
+    let response = api_admin::router(harness.state)
+        .oneshot(
+            Request::get("/api/v1/tasks/summarize/history?limit=1")
+                .header("x-api-key", "private-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!([{"request": [2], "response": {"text": "second"}}])
+    );
 }
 
 fn temp_dir_config_path(state: &AppState) -> &std::path::Path {

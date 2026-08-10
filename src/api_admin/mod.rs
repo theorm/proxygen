@@ -1,9 +1,12 @@
 pub mod ui;
-use crate::config::{AppState, LlmConfig, TaskConfig, persist, reload_if_changed};
 use crate::transform::rhai_engine;
+use crate::{
+    api_public::textgen::task_history_key,
+    config::{AppState, LlmConfig, TaskConfig, persist, reload_if_changed},
+};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     middleware,
     routing::{get, post},
@@ -12,6 +15,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/v1/tasks", get(tasks))
         .route("/api/v1/tasks/test-transform", post(test_transform))
+        .route("/api/v1/tasks/{id}/history", get(task_history))
         .route(
             "/api/v1/tasks/{id}",
             post(create_task).put(update_task).delete(delete_task),
@@ -51,6 +55,29 @@ async fn tasks(State(s): State<AppState>) -> Json<std::collections::BTreeMap<Str
 }
 async fn llms(State(s): State<AppState>) -> Json<std::collections::BTreeMap<String, LlmConfig>> {
     Json(s.config.load().llms.clone())
+}
+
+#[derive(serde::Deserialize)]
+struct HistoryQuery {
+    limit: Option<usize>,
+}
+
+async fn task_history(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<Vec<serde_json::Value>>, (StatusCode, String)> {
+    if !s.config.load().tasks.contains_key(&id) {
+        return Err((StatusCode::NOT_FOUND, "unknown task".into()));
+    }
+    let limit = query.limit.unwrap_or(10).clamp(1, 100);
+    let history = s
+        .cache
+        .get(&task_history_key(&id))
+        .await
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default();
+    Ok(Json(history.into_iter().take(limit).collect()))
 }
 #[derive(serde::Deserialize)]
 struct TransformTest {

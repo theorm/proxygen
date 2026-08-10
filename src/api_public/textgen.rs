@@ -18,7 +18,7 @@ pub struct Inputs(pub Vec<Value>);
 pub async fn textgen(
     State(state): State<AppState>,
     Path(task_id): Path<String>,
-    Json(Inputs(inputs)): Json<Inputs>,
+    Json(Inputs(raw_inputs)): Json<Inputs>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let config = state.config.load();
     let task = config
@@ -26,14 +26,17 @@ pub async fn textgen(
         .get(&task_id)
         .cloned()
         .ok_or((StatusCode::NOT_FOUND, "unknown task".into()))?;
+    let request = Value::Array(raw_inputs.clone());
     let inputs = match task.rhai_transform.as_deref() {
-        Some(script) => Value::Array(rhai_engine::apply_to_items(script, inputs).map_err(|e| {
-            (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("transform error: {e}"),
-            )
-        })?),
-        None => Value::Array(inputs),
+        Some(script) => Value::Array(rhai_engine::apply_to_items(script, raw_inputs).map_err(
+            |e| {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("transform error: {e}"),
+                )
+            },
+        )?),
+        None => request.clone(),
     };
     let mut ids = vec![task.llm_id];
     ids.extend(task.fallback_llm_ids);
@@ -57,6 +60,8 @@ pub async fn textgen(
                             .cache
                             .set(&key, value.clone(), task.cache_ttl_seconds)
                             .await;
+                        record_history(&state, &task_id, &request, &value, task.cache_ttl_seconds)
+                            .await;
                     }
                     return Ok(response(value, "MISS"));
                 }
@@ -67,6 +72,40 @@ pub async fn textgen(
         }
     }
     Err((StatusCode::BAD_GATEWAY, errors.join("; ")))
+}
+
+const MAX_TASK_HISTORY_ENTRIES: usize = 100;
+
+pub fn task_history_key(task_id: &str) -> String {
+    format!("task-history:{task_id}")
+}
+
+async fn record_history(
+    state: &AppState,
+    task_id: &str,
+    request: &Value,
+    response: &Value,
+    ttl_seconds: u64,
+) {
+    let key = task_history_key(task_id);
+    let mut history = state
+        .cache
+        .get(&key)
+        .await
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default();
+    history.insert(
+        0,
+        serde_json::json!({
+            "request": request,
+            "response": response,
+        }),
+    );
+    history.truncate(MAX_TASK_HISTORY_ENTRIES);
+    state
+        .cache
+        .set(&key, Value::Array(history), ttl_seconds)
+        .await;
 }
 fn response(value: Value, cache: &'static str) -> (HeaderMap, Json<Value>) {
     let mut headers = HeaderMap::new();

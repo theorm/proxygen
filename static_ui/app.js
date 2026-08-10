@@ -80,7 +80,40 @@ function RhaiEditor({ value, onChange }) {
   </div>`;
 }
 
-function TaskForm({ value, resetToken, llmIds, onSave, onTestTransform }) {
+function TaskHistory({ taskId }) {
+  const [limit, setLimit] = useState(10);
+  const [history, setHistory] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    setHistory(null);
+    setError("");
+  }, [taskId]);
+  const load = async () => {
+    setLoading(true);
+    try {
+      setHistory(await api(`api/v1/tasks/${encodeURIComponent(taskId)}/history?limit=${limit}`));
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+  return html`<section class="task-history">
+    <h2>Cached request history</h2>
+    <div class="history-controls">
+      <label>Show last <input type="number" min="1" max="100" value=${limit} onInput=${(e) => setLimit(Math.max(1, Math.min(100, Number(e.target.value) || 1)))} /></label>
+      <button type="button" onClick=${load} disabled=${loading}>${loading ? "Loading…" : "Load history"}</button>
+    </div>
+    ${error && html`<p class="history-error">${error}</p>`}
+    ${history && (history.length
+      ? html`<div class="history-list">${history.map((entry, index) => html`<details><summary>#${index + 1}</summary><h3>Request</h3><pre>${JSON.stringify(entry.request, null, 2)}</pre><h3>Response</h3><pre>${JSON.stringify(entry.response, null, 2)}</pre></details>`)}</div>`
+      : html`<p>No cached requests for this task yet.</p>`)}
+  </section>`;
+}
+
+function TaskForm({ value, resetToken, llmIds, onSave, onTestTransform, taskId }) {
   const [form, setForm] = useState(value);
   const [sampleInput, setSampleInput] = useState(value.sample_input == null ? "" : JSON.stringify(value.sample_input, null, 2));
   const [testResult, setTestResult] = useState(null);
@@ -118,6 +151,7 @@ function TaskForm({ value, resetToken, llmIds, onSave, onTestTransform }) {
     ${testResult && html`<pre class=${testResult.error ? "transform-result error" : "transform-result"}>${testResult.error || JSON.stringify(testResult.result, null, 2)}</pre>`}
     <button type="submit">Save</button>
     <p>Set cache TTL to 0 to disable caching.</p>
+    ${taskId && html`<${TaskHistory} taskId=${taskId} />`}
   </form>`;
 }
 
@@ -144,7 +178,7 @@ function Editor({ kind, id, formVersion, value, llmIds, onSave, onDelete, onTest
       Identifier:
       <strong>${id || "new item (you will be prompted when saving)"}</strong>
     </p>
-    ${kind === "task" ? html`<${TaskForm} key=${formKey} value=${value} resetToken=${formVersion} llmIds=${llmIds} onSave=${onSave} onTestTransform=${onTestTransform} />` : html`<${LlmForm} key=${formKey} value=${value} resetToken=${formVersion} onSave=${onSave} />`}
+    ${kind === "task" ? html`<${TaskForm} key=${formKey} value=${value} resetToken=${formVersion} llmIds=${llmIds} onSave=${onSave} onTestTransform=${onTestTransform} taskId=${id} />` : html`<${LlmForm} key=${formKey} value=${value} resetToken=${formVersion} onSave=${onSave} />`}
     ${id && html`<button class="danger" onClick=${onDelete}>Delete</button>`}
   </section>`;
 }
