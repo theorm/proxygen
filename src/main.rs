@@ -12,6 +12,12 @@ use tokio::net::TcpListener;
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     dotenvy::dotenv().ok();
+    #[cfg(feature = "lambda")]
+    tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_env_filter("info")
+        .init();
+    #[cfg(not(feature = "lambda"))]
     tracing_subscriber::fmt().with_env_filter("info").init();
     let config_path = env::var("CONFIG_PATH")
         .map(PathBuf::from)
