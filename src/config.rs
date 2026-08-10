@@ -239,14 +239,17 @@ mod tests {
         let config = Config {
             public_port: 8080,
             admin_port: 9090,
-            tasks: [("task".to_owned(), TaskConfig {
-                system_prompt: "system".into(),
-                llm_id: "llm".into(),
-                fallback_llm_ids: vec![],
-                rhai_transform: Some("fn transform(item) {\\n  item\\n}".into()),
-                sample_input: None,
-                cache_ttl_seconds: 0,
-            })]
+            tasks: [(
+                "task".to_owned(),
+                TaskConfig {
+                    system_prompt: "system".into(),
+                    llm_id: "llm".into(),
+                    fallback_llm_ids: vec![],
+                    rhai_transform: Some("fn transform(item) {\\n  item\\n}".into()),
+                    sample_input: None,
+                    cache_ttl_seconds: 0,
+                },
+            )]
             .into(),
             llms: Default::default(),
         };
@@ -254,7 +257,9 @@ mod tests {
         let mut config = config;
         normalize_transform_scripts(&mut config);
         let yaml = serde_yaml::to_string(&config).expect("serialize config");
-        assert!(yaml.contains("rhai_transform: |-\n      fn transform(item) {\n        item\n      }"));
+        assert!(
+            yaml.contains("rhai_transform: |-\n      fn transform(item) {\n        item\n      }")
+        );
         assert_eq!(serde_yaml::from_str::<Config>(&yaml).unwrap(), config);
     }
 
@@ -263,14 +268,17 @@ mod tests {
         let config = Config {
             public_port: 8080,
             admin_port: 9090,
-            tasks: [("task".to_owned(), TaskConfig {
-                system_prompt: "system".into(),
-                llm_id: "llm".into(),
-                fallback_llm_ids: vec![],
-                rhai_transform: Some("\nfn transform(item) {   \n  item\n}\n".into()),
-                sample_input: None,
-                cache_ttl_seconds: 0,
-            })]
+            tasks: [(
+                "task".to_owned(),
+                TaskConfig {
+                    system_prompt: "system".into(),
+                    llm_id: "llm".into(),
+                    fallback_llm_ids: vec![],
+                    rhai_transform: Some("\nfn transform(item) {   \n  item\n}\n".into()),
+                    sample_input: None,
+                    cache_ttl_seconds: 0,
+                },
+            )]
             .into(),
             llms: Default::default(),
         };
@@ -278,7 +286,9 @@ mod tests {
         let mut config = config;
         normalize_transform_scripts(&mut config);
         let yaml = serde_yaml::to_string(&config).expect("serialize config");
-        assert!(yaml.contains("rhai_transform: |-\n      fn transform(item) {\n        item\n      }"));
+        assert!(
+            yaml.contains("rhai_transform: |-\n      fn transform(item) {\n        item\n      }")
+        );
         assert_eq!(serde_yaml::from_str::<Config>(&yaml).unwrap(), config);
     }
 

@@ -35,7 +35,7 @@ fn apply_compiled(engine: &Engine, ast: &AST, payload: Value) -> Result<Value, S
     let mut scope = Scope::new();
     let input = rhai::serde::to_dynamic(payload).map_err(|e| e.to_string())?;
     let result: Dynamic = engine
-        .call_fn(&mut scope, &ast, "transform", (input,))
+        .call_fn(&mut scope, ast, "transform", (input,))
         .map_err(|e| e.to_string())?;
     rhai::serde::from_dynamic(&result).map_err(|e| e.to_string())
 }

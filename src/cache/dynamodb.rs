@@ -46,7 +46,14 @@ impl CacheProvider for DynamoDbCache {
         {
             Ok(response) => response.item,
             Err(error) => {
-                tracing::warn!(%error, "DynamoDB cache read failed");
+                // Display for AWS SDK errors is often only "service error". Debug output
+                // retains the DynamoDB error code, message, HTTP status, and request ID.
+                tracing::warn!(
+                    error = ?error,
+                    table_name = %self.table_name,
+                    partition_key = CACHE_KEY_ATTRIBUTE,
+                    "DynamoDB cache read failed"
+                );
                 return None;
             }
         }?;
@@ -88,7 +95,13 @@ impl CacheProvider for DynamoDbCache {
             .send()
             .await
         {
-            tracing::warn!(%error, "DynamoDB cache write failed");
+            // See the read error log for why this is debug-formatted rather than displayed.
+            tracing::warn!(
+                error = ?error,
+                table_name = %self.table_name,
+                partition_key = CACHE_KEY_ATTRIBUTE,
+                "DynamoDB cache write failed"
+            );
         }
     }
 }

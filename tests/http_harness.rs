@@ -267,11 +267,7 @@ async fn admin_can_be_mounted_under_the_public_port() {
 
     let admin_ui = app
         .clone()
-        .oneshot(
-            Request::get("/admin/")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(Request::get("/admin/").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(admin_ui.status(), StatusCode::OK);
@@ -289,11 +285,7 @@ async fn admin_can_be_mounted_under_the_public_port() {
 
     let admin_script = app
         .clone()
-        .oneshot(
-            Request::get("/admin/app.js")
-                .body(Body::empty())
-                .unwrap(),
-        )
+        .oneshot(Request::get("/admin/app.js").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(admin_script.status(), StatusCode::OK);

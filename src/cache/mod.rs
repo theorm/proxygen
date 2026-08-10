@@ -34,6 +34,15 @@ pub async fn from_environment() -> Result<Arc<dyn CacheProvider>, String> {
         .filter(|prefix| !prefix.is_empty())
         .unwrap_or_else(|| DEFAULT_DYNAMODB_CACHE_KEY_PREFIX.to_owned());
     let sdk_config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+    let region = sdk_config
+        .region()
+        .map_or("<not configured>", |region| region.as_ref());
+    tracing::info!(
+        table_name = %table_name,
+        region,
+        partition_key = "cache_key",
+        "DynamoDB response cache enabled"
+    );
     let backend: Arc<dyn CacheProvider> = Arc::new(DynamoDbCache::new(
         aws_sdk_dynamodb::Client::new(&sdk_config),
         table_name,
