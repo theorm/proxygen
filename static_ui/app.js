@@ -47,10 +47,10 @@ const blankTask = () => ({
   cache_ttl_seconds: 0,
 });
 const blankLlm = () => ({
-  base_url: "https://api.groq.com/openai/v1",
-  api_key_env: "GROQ_API_KEY",
-  model: "llama-3.3-70b-versatile",
-  timeout_seconds: 20,
+  base_url: "",
+  api_key_env: "",
+  model: "",
+  timeout_seconds: "",
 });
 function RhaiEditor({ value, onChange }) {
   const input = useRef(null);
@@ -80,7 +80,7 @@ function RhaiEditor({ value, onChange }) {
   </div>`;
 }
 
-function TaskForm({ value, llmIds, onSave, onTestTransform }) {
+function TaskForm({ value, resetToken, llmIds, onSave, onTestTransform }) {
   const [form, setForm] = useState(value);
   const [sampleInput, setSampleInput] = useState(value.sample_input == null ? "" : JSON.stringify(value.sample_input, null, 2));
   const [testResult, setTestResult] = useState(null);
@@ -89,7 +89,7 @@ function TaskForm({ value, llmIds, onSave, onTestTransform }) {
     setForm(value);
     setSampleInput(value.sample_input == null ? "" : JSON.stringify(value.sample_input, null, 2));
     setTestResult(null);
-  }, [value]);
+  }, [value, resetToken]);
   const change = (field, next) => setForm({ ...form, [field]: next });
   const taskWithSample = () => ({
     ...form,
@@ -121,15 +121,15 @@ function TaskForm({ value, llmIds, onSave, onTestTransform }) {
   </form>`;
 }
 
-function LlmForm({ value, onSave }) {
+function LlmForm({ value, resetToken, onSave }) {
   const [form, setForm] = useState(value);
-  useEffect(() => setForm(value), [value]);
+  useEffect(() => setForm(value), [value, resetToken]);
   const change = (field, next) => setForm({ ...form, [field]: next });
   return html`<form onSubmit=${(e) => { e.preventDefault(); onSave(form); }}>
     <label>Base URL<input type="url" value=${form.base_url} onInput=${(e) => change("base_url", e.target.value)} required /></label>
     <div class="form-grid">
       <label>API key environment variable<input value=${form.api_key_env} onInput=${(e) => change("api_key_env", e.target.value)} required /></label>
-      <label>Timeout (seconds)<input type="number" min="0" step="1" value=${form.timeout_seconds} onInput=${(e) => change("timeout_seconds", Number(e.target.value) || 0)} required /></label>
+      <label>Timeout (seconds)<input type="number" min="0" step="1" value=${form.timeout_seconds} onInput=${(e) => change("timeout_seconds", e.target.value === "" ? "" : Number(e.target.value))} required /></label>
     </div>
     <label>Model<input value=${form.model} onInput=${(e) => change("model", e.target.value)} required /></label>
     <button type="submit">Save</button>
@@ -137,13 +137,14 @@ function LlmForm({ value, onSave }) {
   </form>`;
 }
 
-function Editor({ kind, id, value, llmIds, onSave, onDelete, onTestTransform }) {
+function Editor({ kind, id, formVersion, value, llmIds, onSave, onDelete, onTestTransform }) {
+  const formKey = id || `new-${formVersion}`;
   return html`<section class="editor">
     <p>
       Identifier:
       <strong>${id || "new item (you will be prompted when saving)"}</strong>
     </p>
-    ${kind === "task" ? html`<${TaskForm} key=${id} value=${value} llmIds=${llmIds} onSave=${onSave} onTestTransform=${onTestTransform} />` : html`<${LlmForm} key=${id} value=${value} onSave=${onSave} />`}
+    ${kind === "task" ? html`<${TaskForm} key=${formKey} value=${value} resetToken=${formVersion} llmIds=${llmIds} onSave=${onSave} onTestTransform=${onTestTransform} />` : html`<${LlmForm} key=${formKey} value=${value} resetToken=${formVersion} onSave=${onSave} />`}
     ${id && html`<button class="danger" onClick=${onDelete}>Delete</button>`}
   </section>`;
 }
@@ -151,6 +152,7 @@ function App() {
   const [tab, setTab] = useState("tasks"),
     [data, setData] = useState({ tasks: {}, llms: {} }),
     [selected, setSelected] = useState(""),
+    [formVersion, setFormVersion] = useState(0),
     [err, setErr] = useState(""),
     [notice, setNotice] = useState("");
   const load = async () => {
@@ -177,8 +179,13 @@ function App() {
     : tab === "tasks"
       ? blankTask()
       : blankLlm();
+  const startNew = () => {
+    setSelected("");
+    setFormVersion((version) => version + 1);
+    setErr("");
+  };
   const save = async (v) => {
-    let id = selected || window.prompt(`New ${tab.slice(0, -1)} identifier:`);
+    const id = selected || window.prompt(`New ${tab.slice(0, -1)} identifier:`)?.trim();
     if (!id) return;
     try {
       await api(`api/v1/${tab}/${encodeURIComponent(id)}`, {
@@ -206,6 +213,7 @@ function App() {
         method: "DELETE",
       });
       setSelected("");
+      setFormVersion((version) => version + 1);
       load();
     }
   };
@@ -223,6 +231,7 @@ function App() {
             onClick=${() => {
               setTab(t);
               setSelected("");
+              setFormVersion((version) => version + 1);
             }}
           >
             ${t}
@@ -231,7 +240,7 @@ function App() {
     </nav>
     <div class="grid">
       <section class="list">
-        <button onClick=${() => setSelected("")}>
+        <button onClick=${startNew}>
           + New ${tab.slice(0, -1)}</button
         >${Object.keys(items).map(
           (k) =>
@@ -246,6 +255,7 @@ function App() {
       <${Editor}
         kind=${tab.slice(0, -1)}
         id=${selected}
+        formVersion=${formVersion}
         value=${value}
         llmIds=${Object.keys(data.llms)}
         onSave=${save}
