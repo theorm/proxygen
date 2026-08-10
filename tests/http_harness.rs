@@ -214,10 +214,33 @@ async fn admin_returns_a_limited_task_cache_history() {
         .cache
         .set(
             &task_history_key("summarize"),
-            serde_json::json!([
-                {"request": [2], "response": {"text": "second"}},
-                {"request": [1], "response": {"text": "first"}}
-            ]),
+            serde_json::json!(["missing", "second", "first"]),
+            60,
+        )
+        .await;
+    harness
+        .state
+        .cache
+        .set(
+            "second",
+            serde_json::json!({
+                "request": [2],
+                "response": {"text": "second"},
+                "task": {"system_prompt": "Summarize"}
+            }),
+            60,
+        )
+        .await;
+    harness
+        .state
+        .cache
+        .set(
+            "first",
+            serde_json::json!({
+                "request": [1],
+                "response": {"text": "first"},
+                "task": {"system_prompt": "Summarize"}
+            }),
             60,
         )
         .await;
@@ -235,7 +258,11 @@ async fn admin_returns_a_limited_task_cache_history() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-        serde_json::json!([{"request": [2], "response": {"text": "second"}}])
+        serde_json::json!([{
+            "request": [2],
+            "response": {"text": "second"},
+            "task": {"system_prompt": "Summarize"}
+        }])
     );
 }
 

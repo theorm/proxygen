@@ -1,7 +1,8 @@
 pub mod ui;
 use crate::transform::rhai_engine;
 use crate::{
-    api_public::textgen::task_history_key,
+    api_public::textgen::{cache_entry_response, task_history_key},
+    cache::CacheProvider,
     config::{AppState, LlmConfig, TaskConfig, persist, reload_if_changed},
 };
 use axum::{
@@ -11,6 +12,7 @@ use axum::{
     middleware,
     routing::{get, post},
 };
+use std::sync::Arc;
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/v1/tasks", get(tasks))
@@ -71,13 +73,39 @@ async fn task_history(
         return Err((StatusCode::NOT_FOUND, "unknown task".into()));
     }
     let limit = query.limit.unwrap_or(10).clamp(1, 100);
-    let history = s
+    let keys = s
         .cache
         .get(&task_history_key(&id))
         .await
         .and_then(|value| value.as_array().cloned())
         .unwrap_or_default();
-    Ok(Json(history.into_iter().take(limit).collect()))
+    let keys = keys
+        .into_iter()
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let entries = resolve_history_entries(s.cache.clone(), keys.into_iter(), limit).await;
+    Ok(Json(entries))
+}
+
+/// Reads serially to preserve newest-first order and avoid unnecessary backend requests.
+async fn resolve_history_entries(
+    cache: Arc<dyn CacheProvider>,
+    mut keys: std::vec::IntoIter<String>,
+    limit: usize,
+) -> Vec<serde_json::Value> {
+    let mut entries = Vec::with_capacity(limit);
+    // A loop is intentional here: each read may be remote and later keys are unnecessary after limit.
+    while entries.len() < limit {
+        let Some(key) = keys.next() else {
+            break;
+        };
+        let entry = cache
+            .get(&key)
+            .await
+            .filter(|value| cache_entry_response(value).is_some());
+        entries.extend(entry);
+    }
+    entries
 }
 #[derive(serde::Deserialize)]
 struct TransformTest {

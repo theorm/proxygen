@@ -1,5 +1,5 @@
 use crate::{
-    config::{AppState, LlmConfig},
+    config::{AppState, LlmConfig, TaskConfig},
     transform::rhai_engine,
 };
 use axum::{
@@ -11,6 +11,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 #[derive(Deserialize, ToSchema)]
 pub struct Inputs(pub Vec<Value>);
@@ -27,6 +28,15 @@ pub async fn textgen(
         .cloned()
         .ok_or((StatusCode::NOT_FOUND, "unknown task".into()))?;
     let request = Value::Array(raw_inputs.clone());
+    let task_snapshot = task_snapshot(&task, &config.llms);
+    let key = cache_key(&task_id, &task_snapshot, &request).map_err(internal)?;
+    // A disabled cache must not trigger a lookup or make an expired entry observable.
+    if task.cache_ttl_seconds > 0
+        && let Some(value) = state.cache.get(&key).await
+        && let Some(response_value) = cache_entry_response(&value)
+    {
+        return Ok(response(response_value, "HIT"));
+    }
     let inputs = match task.rhai_transform.as_deref() {
         Some(script) => Value::Array(rhai_engine::apply_to_items(script, raw_inputs).map_err(
             |e| {
@@ -38,30 +48,26 @@ pub async fn textgen(
         )?),
         None => request.clone(),
     };
-    let mut ids = vec![task.llm_id];
-    ids.extend(task.fallback_llm_ids);
+    let ids = std::iter::once(task.llm_id).chain(task.fallback_llm_ids);
     let mut errors = Vec::new();
+    // Provider attempts must be ordered: a fallback is used only after its predecessor fails.
     for id in ids {
         if let Some(llm) = config.llms.get(&id) {
-            let key = cache_key(&id, llm, &task.system_prompt, &inputs).map_err(internal)?;
-            if task.cache_ttl_seconds > 0
-                && let Some(value) = state.cache.get(&key).await
-            {
-                return Ok(response(value, "HIT"));
-            }
             match state
                 .client
                 .complete(llm, &task.system_prompt, &inputs)
                 .await
             {
                 Ok(value) => {
+                    // Keeping the value and its history index at the same TTL prevents dangling data.
                     if task.cache_ttl_seconds > 0 {
-                        state
-                            .cache
-                            .set(&key, value.clone(), task.cache_ttl_seconds)
-                            .await;
-                        record_history(&state, &task_id, &request, &value, task.cache_ttl_seconds)
-                            .await;
+                        let entry = serde_json::json!({
+                            "request": request,
+                            "response": value,
+                            "task": task_snapshot,
+                        });
+                        state.cache.set(&key, entry, task.cache_ttl_seconds).await;
+                        record_history(&state, &task_id, &key, task.cache_ttl_seconds).await;
                     }
                     return Ok(response(value, "MISS"));
                 }
@@ -80,32 +86,31 @@ pub fn task_history_key(task_id: &str) -> String {
     format!("task-history:{task_id}")
 }
 
-async fn record_history(
-    state: &AppState,
-    task_id: &str,
-    request: &Value,
-    response: &Value,
-    ttl_seconds: u64,
-) {
+async fn record_history(state: &AppState, task_id: &str, cache_key: &str, ttl_seconds: u64) {
     let key = task_history_key(task_id);
-    let mut history = state
+    let history = state
         .cache
         .get(&key)
         .await
         .and_then(|value| value.as_array().cloned())
         .unwrap_or_default();
-    history.insert(
-        0,
-        serde_json::json!({
-            "request": request,
-            "response": response,
-        }),
-    );
-    history.truncate(MAX_TASK_HISTORY_ENTRIES);
+    let history = updated_history(history, cache_key);
     state
         .cache
         .set(&key, Value::Array(history), ttl_seconds)
         .await;
+}
+
+/// Prepends a key once while preserving newest-first history order.
+fn updated_history(history: Vec<Value>, cache_key: &str) -> Vec<Value> {
+    std::iter::once(Value::String(cache_key.to_owned()))
+        .chain(
+            history
+                .into_iter()
+                .filter(|value| value.as_str() != Some(cache_key)),
+        )
+        .take(MAX_TASK_HISTORY_ENTRIES)
+        .collect()
 }
 fn response(value: Value, cache: &'static str) -> (HeaderMap, Json<Value>) {
     let mut headers = HeaderMap::new();
@@ -116,30 +121,54 @@ fn internal<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-/// Hashes the exact request content and provider identity that can affect an LLM response.
-fn cache_key(
-    llm_id: &str,
-    llm: &LlmConfig,
-    system_prompt: &str,
-    inputs: &Value,
-) -> Result<String, serde_json::Error> {
-    let request = serde_json::json!({
-        "llm_type": llm_id,
-        "base_url": llm.base_url,
-        "model": llm.model,
-        "system_prompt": system_prompt,
-        "inputs": inputs,
+/// Captures every configuration value that can affect a task's generated response.
+fn task_snapshot(task: &TaskConfig, llms: &BTreeMap<String, LlmConfig>) -> Value {
+    let llms = std::iter::once(task.llm_id.clone())
+        .chain(task.fallback_llm_ids.iter().cloned())
+        .map(|id| {
+            let provider = llms.get(&id).map(|llm| {
+                serde_json::json!({
+                    "base_url": llm.base_url,
+                    "model": llm.model,
+                })
+            });
+            (id, provider)
+        })
+        .collect::<BTreeMap<_, _>>();
+    serde_json::json!({
+        "system_prompt": task.system_prompt,
+        "llm_id": task.llm_id,
+        "fallback_llm_ids": task.fallback_llm_ids,
+        "rhai_transform": task.rhai_transform,
+        "llms": llms,
+    })
+}
+
+/// Hashes the task identity, response-affecting configuration, and raw client payload.
+fn cache_key(task_id: &str, task: &Value, request: &Value) -> Result<String, serde_json::Error> {
+    let cache_input = serde_json::json!({
+        "task_id": task_id,
+        "task": task,
+        "request": request,
     });
     let mut hasher = Sha256::new();
-    hasher.update(serde_json::to_vec(&request)?);
+    hasher.update(serde_json::to_vec(&cache_input)?);
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+pub fn cache_entry_response(value: &Value) -> Option<Value> {
+    let entry = value.as_object()?;
+    entry.get("request")?.as_array()?;
+    entry.get("task")?.as_object()?;
+    entry.get("response").cloned()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::cache_key;
-    use crate::config::LlmConfig;
-    use serde_json::json;
+    use super::{cache_key, task_snapshot, updated_history};
+    use crate::config::{LlmConfig, TaskConfig};
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
 
     fn llm(model: &str) -> LlmConfig {
         LlmConfig {
@@ -151,27 +180,53 @@ mod tests {
     }
 
     #[test]
-    fn cache_key_includes_llm_request_and_identity() {
-        let request = json!(["transformed input"]);
-        let key = cache_key("primary", &llm("model-a"), "system prompt", &request).unwrap();
+    fn cache_key_includes_task_configuration_and_raw_request() {
+        let task = TaskConfig {
+            system_prompt: "system prompt".to_owned(),
+            llm_id: "primary".to_owned(),
+            fallback_llm_ids: vec!["secondary".to_owned()],
+            rhai_transform: Some("fn transform(value) { value }".to_owned()),
+            sample_input: Some(json!(["not cached"])),
+            cache_ttl_seconds: 20,
+        };
+        let llms = BTreeMap::from([
+            ("primary".to_owned(), llm("model-a")),
+            ("secondary".to_owned(), llm("model-b")),
+        ]);
+        let snapshot = task_snapshot(&task, &llms);
+        let request = json!(["raw input"]);
+        let key = cache_key("summarize", &snapshot, &request).unwrap();
 
         assert_ne!(
             key,
-            cache_key(
-                "primary",
-                &llm("model-a"),
-                "system prompt",
-                &json!(["raw input"])
-            )
-            .unwrap()
+            cache_key("summarize", &snapshot, &json!(["different raw input"])).unwrap()
+        );
+        assert_ne!(key, cache_key("rewrite", &snapshot, &request).unwrap());
+        let different_model = task_snapshot(
+            &task,
+            &BTreeMap::from([
+                ("primary".to_owned(), llm("model-c")),
+                ("secondary".to_owned(), llm("model-b")),
+            ]),
         );
         assert_ne!(
             key,
-            cache_key("secondary", &llm("model-a"), "system prompt", &request).unwrap()
+            cache_key("summarize", &different_model, &request).unwrap()
         );
-        assert_ne!(
-            key,
-            cache_key("primary", &llm("model-b"), "system prompt", &request).unwrap()
+        assert_eq!(snapshot["llms"]["primary"]["api_key_env"], Value::Null);
+        assert_eq!(snapshot["cache_ttl_seconds"], Value::Null);
+    }
+
+    #[test]
+    fn history_keeps_only_the_newest_copy_of_a_cache_key() {
+        let history = updated_history(
+            vec![json!("older"), json!("target"), json!("oldest")],
+            "target",
+        );
+
+        assert_eq!(
+            history,
+            vec![json!("target"), json!("older"), json!("oldest")]
         );
     }
 }

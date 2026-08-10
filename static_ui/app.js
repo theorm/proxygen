@@ -108,7 +108,7 @@ function TaskHistory({ taskId }) {
     </div>
     ${error && html`<p class="history-error">${error}</p>`}
     ${history && (history.length
-      ? html`<div class="history-list">${history.map((entry, index) => html`<details><summary>#${index + 1}</summary><h3>Request</h3><pre>${JSON.stringify(entry.request, null, 2)}</pre><h3>Response</h3><pre>${JSON.stringify(entry.response, null, 2)}</pre></details>`)}</div>`
+      ? html`<div class="history-list">${history.map((entry, index) => html`<details><summary>#${index + 1}</summary><h3>Request</h3><pre>${JSON.stringify(entry.request, null, 2)}</pre><h3>Response</h3><pre>${JSON.stringify(entry.response, null, 2)}</pre><h3>Task configuration</h3><pre>${JSON.stringify(entry.task, null, 2)}</pre></details>`)}</div>`
       : html`<p>No cached requests for this task yet.</p>`)}
   </section>`;
 }
