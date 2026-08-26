@@ -4,7 +4,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
 };
@@ -15,11 +15,40 @@ use std::collections::BTreeMap;
 use utoipa::ToSchema;
 #[derive(Deserialize, ToSchema)]
 pub struct Inputs(pub Vec<Value>);
+
+#[derive(Deserialize)]
+pub struct TextgenQuery {
+    pub inputs: String,
+}
+
 #[utoipa::path(post, path = "/textgen/{task}", request_body = Vec<serde_json::Value>, params(("task" = String, Path)), responses((status = 200, description = "LLM response"), (status = 401, description = "Missing or invalid API key"), (status = 404, description = "Unknown task"), (status = 502, description = "All providers failed")), security(("ApiKey" = [])))]
 pub async fn textgen(
     State(state): State<AppState>,
     Path(task_id): Path<String>,
     Json(Inputs(raw_inputs)): Json<Inputs>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    generate(state, task_id, raw_inputs).await
+}
+
+#[utoipa::path(get, path = "/textgen/{task}", params(("task" = String, Path), ("inputs" = String, Query, description = "JSON-encoded array of input values")), responses((status = 200, description = "LLM response"), (status = 400, description = "Missing or invalid inputs query parameter"), (status = 401, description = "Missing or invalid API key"), (status = 404, description = "Unknown task"), (status = 502, description = "All providers failed")), security(("ApiKey" = [])))]
+pub async fn textgen_get(
+    State(state): State<AppState>,
+    Path(task_id): Path<String>,
+    Query(TextgenQuery { inputs }): Query<TextgenQuery>,
+) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let Inputs(raw_inputs) = serde_json::from_str(&inputs).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid inputs query parameter: {error}"),
+        )
+    })?;
+    generate(state, task_id, raw_inputs).await
+}
+
+async fn generate(
+    state: AppState,
+    task_id: String,
+    raw_inputs: Vec<Value>,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
     let config = state.config.load();
     let task = config
