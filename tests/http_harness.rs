@@ -91,6 +91,29 @@ async fn public_api_accepts_public_or_private_keys() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
+
+    let get_response = app
+        .clone()
+        .oneshot(
+            Request::get("/textgen/missing?inputs=%5B%22example%22%5D")
+                .header("x-api-key", "public-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_response.status(), StatusCode::NOT_FOUND);
+
+    let invalid_get_response = app
+        .oneshot(
+            Request::get("/textgen/missing?inputs=not-json")
+                .header("x-api-key", "public-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_get_response.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -118,6 +141,10 @@ async fn swagger_exposes_api_key_authorization() {
     assert_eq!(
         document["paths"]["/textgen/{task}"]["post"]["security"],
         serde_json::json!([{"ApiKey": []}])
+    );
+    assert_eq!(
+        document["paths"]["/textgen/{task}"]["get"]["parameters"][1]["name"],
+        "inputs"
     );
 }
 

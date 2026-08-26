@@ -4,7 +4,7 @@ use axum::{
     Router,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware,
-    routing::{get, post},
+    routing::get,
 };
 use tower_http::{
     compression::CompressionLayer, cors::CorsLayer, set_header::SetResponseHeaderLayer,
@@ -17,7 +17,10 @@ use utoipa::openapi::{
 use utoipa::{Modify, OpenApi};
 use utoipa_swagger_ui::SwaggerUi;
 #[derive(OpenApi)]
-#[openapi(paths(textgen::textgen), components(schemas(textgen::Inputs)))]
+#[openapi(
+    paths(textgen::textgen, textgen::textgen_get),
+    components(schemas(textgen::Inputs))
+)]
 struct ApiDoc;
 
 struct ApiKeySecurity;
@@ -45,7 +48,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(
             Router::new()
-                .route("/textgen/{task}", post(textgen::textgen))
+                .route(
+                    "/textgen/{task}",
+                    get(textgen::textgen_get).post(textgen::textgen),
+                )
                 .layer(middleware::from_fn_with_state(state.clone(), authorize)),
         )
         .merge(SwaggerUi::new("/swagger-ui").url("/api-doc/openapi.json", openapi()))

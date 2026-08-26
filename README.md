@@ -83,6 +83,9 @@ For local development, copy `.env.example` to `.env` and set the values there. T
 
 ```sh
 curl http://localhost:8080/textgen/summarize -H 'content-type: application/json' -H 'X-API-Key: your-public-or-private-key' -d '["A long item to summarize"]'
+
+# GET accepts the same JSON array in the `inputs` query parameter.
+curl --get 'http://localhost:8080/textgen/summarize' --data-urlencode 'inputs=["A long item to summarize"]' -H 'X-API-Key: your-public-or-private-key'
 ```
 
 Config mutations update memory only after the configured backend successfully accepts the YAML. The local file write is direct rather than temp-file rename; use a writable, durable configuration volume in production.
