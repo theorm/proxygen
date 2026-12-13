@@ -2,7 +2,7 @@ use arc_swap::ArcSwap;
 use axum::{Router, routing::get};
 use proxygen::{
     api_admin, api_public, cache,
-    client::groq::GroqClient,
+    client::openai_v1::OpenAiV1Client,
     config::{AppState, ConfigStore, load_config, start_hot_reload},
 };
 use std::{env, path::PathBuf, sync::Arc};
@@ -29,7 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     #[cfg(not(feature = "lambda"))]
     let configured_admin_port = config.admin_port;
     let cache = cache::from_environment().await?;
-    let client = GroqClient::new()?;
+    let client = OpenAiV1Client::new()?;
     let state = AppState {
         config: Arc::new(ArcSwap::from_pointee(config)),
         config_store,

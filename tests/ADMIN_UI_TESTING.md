@@ -101,7 +101,7 @@ socketserver.TCPServer(("127.0.0.1", 18449), H).serve_forever()
 EOF
 ```
 
-Check the mock's request parsing against `src/client/groq.rs` if that client changes.
+Check the mock's request parsing against `src/client/openai_v1.rs` if that client changes.
 
 ## Useful facts
 
@@ -228,6 +228,31 @@ Check the mock's request parsing against `src/client/groq.rs` if that client cha
     When `cla` is typed in the filter box with tasks `summarize` and `classify`, then
     only `classify` is listed. A term matching nothing shows a "No matches" message, and
     the `✕` button clears the filter.
+
+21a. **Structured output JSON Schema on a task.**
+    Given `summarize` is selected, when `Insert example schema` is clicked in the
+    `Structured output` section, then a valid JSON Schema object populates the textarea,
+    `Schema name` and `Strict schema mode` controls appear, and saving updates the task
+    with `structured_output` (showing a `Schema` tag in the sidebar). Entering invalid
+    JSON or a non-object JSON value (such as `[]`), or an invalid schema name (such as
+    `bad name!`), shows an inline error and disables `Save changes`. Clicking `Clear
+    schema` and saving removes `structured_output`.
+
+21b. **Structured output compatibility warnings across Tasks and LLMs.**
+    Given `groq-primary` has `Supports structured output` unchecked and saved, when a
+    task using `groq-primary` has a JSON Schema configured, then a warning callout notes
+    that `groq-primary` has structured output disabled and will be skipped at runtime.
+    On `groq-primary`'s LLM editor, unchecking `Supports structured output` also warns
+    if any referencing task uses structured output.
+
+21c. **Temperature and thinking effort parameters on a task.**
+    Given `summarize` is selected, then `Temperature` defaults to `0` and `Thinking
+    effort` defaults to `Provider default (omitted)`. Entering a temperature outside
+    `0–2` (such as `2.5`) shows an inline error and disables `Save changes`. Choosing a
+    valid preset (e.g. `0.7`) and a thinking effort (e.g. `high`) and saving persists
+    both values and shows `Effort: high` in the sidebar; selecting the `Default`
+    temperature preset clears the input so `temperature` is saved as `null` and omitted
+    from provider requests.
 
 ## Test task (live request)
 

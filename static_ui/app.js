@@ -97,12 +97,44 @@ const SAMPLE_INPUT_EXAMPLE = JSON.stringify(
   2,
 );
 
+const SCHEMA_EXAMPLE = JSON.stringify(
+  {
+    type: "object",
+    properties: {
+      summary: { type: "string", description: "One-sentence summary of the input" },
+      sentiment: { type: "string", enum: ["positive", "neutral", "negative"] },
+    },
+    required: ["summary", "sentiment"],
+    additionalProperties: false,
+  },
+  null,
+  2,
+);
+
 const TTL_PRESETS = [
   { label: "Off", value: 0 },
   { label: "1m", value: 60 },
   { label: "5m", value: 300 },
   { label: "1h", value: 3600 },
   { label: "24h", value: 86400 },
+];
+
+const TEMPERATURE_PRESETS = [
+  { label: "Default", value: "" },
+  { label: "0", value: "0" },
+  { label: "0.2", value: "0.2" },
+  { label: "0.7", value: "0.7" },
+  { label: "1.0", value: "1" },
+];
+
+const REASONING_EFFORT_OPTIONS = [
+  { value: "", label: "Provider default (omitted)" },
+  { value: "none", label: "none — Off / no thinking" },
+  { value: "minimal", label: "minimal" },
+  { value: "low", label: "low" },
+  { value: "medium", label: "medium" },
+  { value: "high", label: "high" },
+  { value: "xhigh", label: "xhigh" },
 ];
 
 const TIMEOUT_PRESETS = [10, 20, 60, 120];
@@ -115,6 +147,9 @@ const blankTask = (defaultLlmId = "") => ({
   fallback_llm_ids: [],
   rhai_transform: null,
   sample_input: null,
+  structured_output: null,
+  temperature: 0,
+  reasoning_effort: null,
   cache_ttl_seconds: 0,
 });
 
@@ -124,6 +159,7 @@ const blankLlm = () => ({
   api_key_env: null,
   model: "",
   timeout_seconds: 20,
+  supports_structured_output: true,
 });
 
 function formatDuration(seconds) {
@@ -164,7 +200,66 @@ function parseSampleJson(text) {
   }
 }
 
-function serializeTaskComparable(id, form, sampleInputText) {
+const SCHEMA_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function defaultSchemaName(taskId) {
+  const sanitized = (taskId || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+  return sanitized || "response";
+}
+
+function parseSchemaJson(text) {
+  if (!text.trim()) {
+    return { valid: true, empty: true, parsed: null, error: "" };
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        valid: false,
+        empty: false,
+        parsed: null,
+        error: "Schema must be a JSON object ({ ... }).",
+      };
+    }
+    return { valid: true, empty: false, parsed, error: "" };
+  } catch (err) {
+    return { valid: false, empty: false, parsed: null, error: err.message };
+  }
+}
+
+function formatInitialTemperature(value) {
+  if (value === undefined) return "0";
+  if (value === null) return "";
+  return String(value);
+}
+
+function parseTemperature(text) {
+  const trimmed = String(text).trim();
+  if (!trimmed) {
+    return { valid: true, empty: true, parsed: null, error: "" };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 2) {
+    return {
+      valid: false,
+      empty: false,
+      parsed: null,
+      error: "Temperature must be a number between 0 and 2.",
+    };
+  }
+  return { valid: true, empty: false, parsed, error: "" };
+}
+
+function serializeTaskComparable(
+  id,
+  form,
+  sampleInputText,
+  schemaText,
+  schemaName,
+  schemaStrict,
+  temperatureText,
+) {
+  const temp = parseTemperature(temperatureText);
   return JSON.stringify({
     id: id.trim(),
     system_prompt: form.system_prompt,
@@ -172,6 +267,11 @@ function serializeTaskComparable(id, form, sampleInputText) {
     fallback_llm_ids: form.fallback_llm_ids || [],
     rhai_transform: form.rhai_transform || "",
     sample_input: sampleInputText,
+    schema_text: schemaText,
+    schema_name: schemaText.trim() ? schemaName : "",
+    schema_strict: schemaText.trim() ? Boolean(schemaStrict) : true,
+    temperature: temp.valid ? temp.parsed : temperatureText,
+    reasoning_effort: form.reasoning_effort || "",
     cache_ttl_seconds: Number(form.cache_ttl_seconds) || 0,
   });
 }
@@ -184,6 +284,7 @@ function serializeLlmComparable(id, form) {
     api_key_env: form.api_key_env || "",
     model: form.model,
     timeout_seconds: form.timeout_seconds === "" ? "" : Number(form.timeout_seconds),
+    supports_structured_output: form.supports_structured_output !== false,
   });
 }
 
@@ -637,6 +738,15 @@ function TaskTester({
 
       const rawText = await response.text();
       const cacheHeader = response.headers.get("x-cache");
+      const llmDurationHeader = response.headers.get("x-llm-duration-ms");
+      const parsedLlmDuration =
+        llmDurationHeader !== null && llmDurationHeader !== ""
+          ? Number(llmDurationHeader)
+          : null;
+      const llmDurationMs =
+        parsedLlmDuration !== null && Number.isFinite(parsedLlmDuration)
+          ? parsedLlmDuration
+          : null;
 
       let parsedJson = null;
       let hasJson = false;
@@ -654,6 +764,7 @@ function TaskTester({
         status: response.status,
         statusText: response.statusText,
         elapsedMs,
+        llmDurationMs,
         cache: cacheHeader,
         sentPayload,
         hasJson,
@@ -912,7 +1023,14 @@ function TaskTester({
           html`<span class=${outcome.cache === "HIT" ? "pill pill-accent" : "pill"}>
             Cache: ${outcome.cache}
           </span>`}
-          <span class="pill pill-mono">${formatElapsed(outcome.elapsedMs)}</span>
+          ${outcome.llmDurationMs !== null &&
+          outcome.llmDurationMs !== undefined &&
+          html`<span class="pill pill-mono" title="Server-side LLM round-trip time (x-llm-duration-ms)">
+            LLM: ${formatElapsed(outcome.llmDurationMs)}
+          </span>`}
+          <span class="pill pill-mono" title="Total client round-trip time">
+            ${formatElapsed(outcome.elapsedMs)}
+          </span>
         </div>
         <div class="action-bar-group">
           ${outcome.ok &&
@@ -1096,6 +1214,18 @@ function TaskForm({
   const [sampleInput, setSampleInput] = useState(
     value.sample_input == null ? "" : JSON.stringify(value.sample_input, null, 2),
   );
+  const [schemaText, setSchemaText] = useState(
+    value.structured_output?.schema == null
+      ? ""
+      : JSON.stringify(value.structured_output.schema, null, 2),
+  );
+  const [schemaName, setSchemaName] = useState(value.structured_output?.name || "");
+  const [schemaStrict, setSchemaStrict] = useState(
+    value.structured_output ? value.structured_output.strict !== false : true,
+  );
+  const [temperatureText, setTemperatureText] = useState(() =>
+    formatInitialTemperature(value.temperature),
+  );
   const [testResult, setTestResult] = useState(null);
   const [testing, setTesting] = useState(false);
 
@@ -1104,11 +1234,32 @@ function TaskForm({
   useEffect(() => {
     const initialSample =
       value.sample_input == null ? "" : JSON.stringify(value.sample_input, null, 2);
+    const initialSchema =
+      value.structured_output?.schema == null
+        ? ""
+        : JSON.stringify(value.structured_output.schema, null, 2);
+    const initialSchemaName = value.structured_output?.name || "";
+    const initialSchemaStrict = value.structured_output
+      ? value.structured_output.strict !== false
+      : true;
+    const initialTemperature = formatInitialTemperature(value.temperature);
     setNewId("");
     setForm(value);
     setSampleInput(initialSample);
+    setSchemaText(initialSchema);
+    setSchemaName(initialSchemaName);
+    setSchemaStrict(initialSchemaStrict);
+    setTemperatureText(initialTemperature);
     setTestResult(null);
-    initialSnapshot.current = serializeTaskComparable(taskId || "", value, initialSample);
+    initialSnapshot.current = serializeTaskComparable(
+      taskId || "",
+      value,
+      initialSample,
+      initialSchema,
+      initialSchemaName,
+      initialSchemaStrict,
+      initialTemperature,
+    );
     onDirtyChange(false);
   }, [taskId, value, resetToken, onDirtyChange]);
 
@@ -1119,7 +1270,15 @@ function TaskForm({
     }
   }, [externalSample]);
 
-  const currentComparable = serializeTaskComparable(isNew ? newId : taskId, form, sampleInput);
+  const currentComparable = serializeTaskComparable(
+    isNew ? newId : taskId,
+    form,
+    sampleInput,
+    schemaText,
+    schemaName,
+    schemaStrict,
+    temperatureText,
+  );
   const isDirty = currentComparable !== initialSnapshot.current;
 
   useEffect(() => {
@@ -1127,6 +1286,15 @@ function TaskForm({
   }, [isDirty, onDirtyChange]);
 
   const sampleValidation = useMemo(() => parseSampleJson(sampleInput), [sampleInput]);
+  const schemaValidation = useMemo(() => parseSchemaJson(schemaText), [schemaText]);
+  const temperatureValidation = useMemo(
+    () => parseTemperature(temperatureText),
+    [temperatureText],
+  );
+  const trimmedSchemaName = schemaName.trim();
+  const schemaNameValid =
+    schemaValidation.empty || !trimmedSchemaName || SCHEMA_NAME_PATTERN.test(trimmedSchemaName);
+  const hasStructuredOutput = !schemaValidation.empty;
   const trimmedNewId = newId.trim();
   const duplicateId = isNew && trimmedNewId && existingIds.includes(trimmedNewId);
 
@@ -1169,6 +1337,11 @@ function TaskForm({
   );
 
   const missingPrimaryLlm = Boolean(form.llm_id && !llmIds.includes(form.llm_id));
+  const incompatibleLlms = useMemo(() => {
+    if (!hasStructuredOutput) return [];
+    const ids = [form.llm_id, ...(form.fallback_llm_ids || [])].filter(Boolean);
+    return ids.filter((id) => llms[id] && llms[id].supports_structured_output === false);
+  }, [hasStructuredOutput, form.llm_id, form.fallback_llm_ids, llms]);
 
   const formatSample = () => {
     if (sampleValidation.valid && !sampleValidation.empty) {
@@ -1176,11 +1349,32 @@ function TaskForm({
     }
   };
 
+  const formatSchema = () => {
+    if (schemaValidation.valid && !schemaValidation.empty) {
+      setSchemaText(JSON.stringify(schemaValidation.parsed, null, 2));
+    }
+  };
+
+  const clearSchema = () => {
+    setSchemaText("");
+    setSchemaName("");
+    setSchemaStrict(true);
+  };
+
   const buildPayload = () => ({
     ...form,
     cache_ttl_seconds: Math.max(0, Math.floor(Number(form.cache_ttl_seconds) || 0)),
     rhai_transform: form.rhai_transform?.trim() ? form.rhai_transform : null,
     sample_input: sampleValidation.empty ? null : sampleValidation.parsed,
+    temperature: temperatureValidation.empty ? null : temperatureValidation.parsed,
+    reasoning_effort: form.reasoning_effort || null,
+    structured_output: schemaValidation.empty
+      ? null
+      : {
+          ...(trimmedSchemaName ? { name: trimmedSchemaName } : {}),
+          strict: Boolean(schemaStrict),
+          schema: schemaValidation.parsed,
+        },
   });
 
   const testTransform = async () => {
@@ -1202,9 +1396,17 @@ function TaskForm({
   const resetForm = () => {
     const initialSample =
       value.sample_input == null ? "" : JSON.stringify(value.sample_input, null, 2);
+    const initialSchema =
+      value.structured_output?.schema == null
+        ? ""
+        : JSON.stringify(value.structured_output.schema, null, 2);
     setNewId("");
     setForm(value);
     setSampleInput(initialSample);
+    setSchemaText(initialSchema);
+    setSchemaName(value.structured_output?.name || "");
+    setSchemaStrict(value.structured_output ? value.structured_output.strict !== false : true);
+    setTemperatureText(formatInitialTemperature(value.temperature));
     setTestResult(null);
   };
 
@@ -1216,12 +1418,16 @@ function TaskForm({
       setTestResult({ error: `Sample input must be valid JSON: ${sampleValidation.error}` });
       return;
     }
+    if (!schemaValidation.valid || !schemaNameValid || !temperatureValidation.valid) return;
     onSave(isNew ? trimmedNewId : taskId, buildPayload());
   };
 
   const canSave =
     !saving &&
     sampleValidation.valid &&
+    schemaValidation.valid &&
+    schemaNameValid &&
+    temperatureValidation.valid &&
     !duplicateId &&
     (!isNew || Boolean(trimmedNewId)) &&
     Boolean(form.llm_id) &&
@@ -1289,7 +1495,10 @@ function TaskForm({
             ${llmIds.map(
               (id) =>
                 html`<option value=${id}>
-                  ${id}${llms[id]?.model ? ` — ${llms[id].model}` : ""}
+                  ${id}${llms[id]?.model ? ` — ${llms[id].model}` : ""}${llms[id]
+                    ?.supports_structured_output === false
+                    ? " (no structured output)"
+                    : ""}
                 </option>`,
             )}
           </select>
@@ -1329,6 +1538,74 @@ function TaskForm({
         </div>
       </div>
 
+      <div class="form-grid">
+        <div class="field">
+          <div class="field-label-row">
+            <label class="field-label" for="task-temperature">
+              Temperature <span class="optional">(0–2, blank = provider default)</span>
+            </label>
+            <span class="field-hint">
+              ${temperatureValidation.empty
+                ? "Omitted"
+                : temperatureValidation.valid
+                  ? temperatureValidation.parsed === 0
+                    ? "Deterministic (0)"
+                    : String(temperatureValidation.parsed)
+                  : "Invalid"}
+            </span>
+          </div>
+          <input
+            id="task-temperature"
+            type="number"
+            min="0"
+            max="2"
+            step="0.1"
+            value=${temperatureText}
+            onInput=${(e) => setTemperatureText(e.target.value)}
+            aria-invalid=${temperatureValidation.valid ? "false" : "true"}
+            placeholder="Provider default (omitted)"
+          />
+          <div class="preset-row">
+            ${TEMPERATURE_PRESETS.map((preset) => {
+              const isActive =
+                preset.value === ""
+                  ? temperatureValidation.empty
+                  : temperatureValidation.valid &&
+                    !temperatureValidation.empty &&
+                    temperatureValidation.parsed === Number(preset.value);
+              return html`<button
+                type="button"
+                class=${isActive ? "preset-btn active" : "preset-btn"}
+                onClick=${() => setTemperatureText(preset.value)}
+              >
+                ${preset.label}
+              </button>`;
+            })}
+          </div>
+          ${!temperatureValidation.valid &&
+          html`<span class="field-error">${temperatureValidation.error}</span>`}
+        </div>
+
+        <label class="field">
+          <span class="field-label">
+            Thinking effort <span class="optional">(optional)</span>
+          </span>
+          <select
+            id="task-reasoning-effort"
+            value=${form.reasoning_effort || ""}
+            onChange=${(e) => change("reasoning_effort", e.target.value || null)}
+          >
+            ${REASONING_EFFORT_OPTIONS.map(
+              (opt) => html`<option value=${opt.value}>${opt.label}</option>`,
+            )}
+          </select>
+          <span class="field-hint">
+            Sent as <code>reasoning_effort</code> on <code>/chat/completions</code>. Leave as
+            provider default to omit for non-reasoning models.
+          </span>
+        </label>
+      </div>
+
       <div class="field">
         <div class="field-label-row">
           <span class="field-label">
@@ -1348,6 +1625,9 @@ function TaskForm({
                       ${llms[id]?.model
                         ? html`<span class="field-hint">${llms[id].model}</span>`
                         : html`<span class="pill pill-danger">missing</span>`}
+                      ${hasStructuredOutput &&
+                      llms[id]?.supports_structured_output === false &&
+                      html`<span class="pill pill-warning">no structured output</span>`}
                     </div>
                     <div class="fallback-row-actions">
                       <button
@@ -1403,6 +1683,118 @@ function TaskForm({
           </div>`}
         </div>
       </div>
+    </section>
+
+    <section class="form-section">
+      <div class="section-head">
+        <div>
+          <h3>Structured output</h3>
+          <p class="section-desc">
+            Optional JSON Schema sent via <code>response_format</code> so compatible LLMs return
+            structured JSON matching the schema.
+          </p>
+        </div>
+        <div class="action-bar-group">
+          ${!schemaText.trim()
+            ? html`<button
+                type="button"
+                class="btn btn-xs"
+                onClick=${() => setSchemaText(SCHEMA_EXAMPLE)}
+              >
+                Insert example schema
+              </button>`
+            : html`
+                <button
+                  type="button"
+                  class="btn btn-xs"
+                  onClick=${formatSchema}
+                  disabled=${!schemaValidation.valid}
+                >
+                  Format JSON
+                </button>
+                <button type="button" class="btn btn-xs" onClick=${clearSchema}>
+                  Clear schema
+                </button>
+              `}
+        </div>
+      </div>
+
+      ${incompatibleLlms.length > 0 &&
+      html`<div class="callout callout-warning">
+        <span>
+          ${incompatibleLlms.length === 1
+            ? `LLM "${incompatibleLlms[0]}" has structured output disabled and will be skipped at runtime.`
+            : `LLMs ${incompatibleLlms.map((id) => `"${id}"`).join(", ")} have structured output disabled and will be skipped at runtime.`}
+        </span>
+      </div>`}
+
+      <div class="field">
+        <div class="field-label-row">
+          <label class="field-label" for="output-schema-json">
+            JSON Schema <span class="optional">(optional)</span>
+          </label>
+          <span class="field-hint">
+            ${schemaValidation.empty
+              ? "Leave empty for free-form output"
+              : schemaValidation.valid
+                ? "Valid JSON Schema object"
+                : "Fix JSON errors to save"}
+          </span>
+        </div>
+        <textarea
+          id="output-schema-json"
+          class="mono"
+          value=${schemaText}
+          onInput=${(e) => setSchemaText(e.target.value)}
+          rows="8"
+          spellcheck="false"
+          aria-invalid=${schemaValidation.valid ? "false" : "true"}
+          placeholder='{\n  "type": "object",\n  "properties": { "summary": { "type": "string" } },\n  "required": ["summary"],\n  "additionalProperties": false\n}'
+        ></textarea>
+        ${!schemaValidation.valid &&
+        html`<span class="field-error">Invalid schema JSON: ${schemaValidation.error}</span>`}
+      </div>
+
+      ${hasStructuredOutput &&
+      html`<div class="form-grid">
+        <label class="field">
+          <span class="field-label">
+            Schema name <span class="optional">(optional)</span>
+          </span>
+          <input
+            class="mono"
+            value=${schemaName}
+            onInput=${(e) => setSchemaName(e.target.value)}
+            placeholder=${defaultSchemaName(isNew ? trimmedNewId : taskId)}
+            aria-invalid=${schemaNameValid ? "false" : "true"}
+            spellcheck="false"
+          />
+          ${!schemaNameValid
+            ? html`<span class="field-error">
+                Use 1–64 ASCII letters, numbers, underscores, or hyphens.
+              </span>`
+            : html`<span class="field-hint">
+                Sent as <code>json_schema.name</code>. Defaults to
+                <code>${defaultSchemaName(isNew ? trimmedNewId : taskId)}</code>.
+              </span>`}
+        </label>
+
+        <div class="field">
+          <span class="field-label">Enforcement</span>
+          <label class="checkbox-row" style="margin-top: 0.45rem">
+            <input
+              type="checkbox"
+              checked=${schemaStrict}
+              onChange=${(e) => setSchemaStrict(e.target.checked)}
+            />
+            <span>Strict schema mode (<code>strict: true</code>)</span>
+          </label>
+          <span class="field-hint">
+            Enforces strict decoding on providers that support it (usually requires
+            <code>additionalProperties: false</code> and all properties in <code>required</code>).
+          </span>
+        </div>
+      </div>`}
     </section>
 
     <section class="form-section">
@@ -1590,6 +1982,7 @@ function LlmForm({
       api_key: form.api_key?.trim() ? form.api_key : null,
       api_key_env: form.api_key_env?.trim() ? form.api_key_env.trim() : null,
       timeout_seconds: Math.max(0, Math.floor(Number(form.timeout_seconds) || 0)),
+      supports_structured_output: form.supports_structured_output !== false,
     });
   };
 
@@ -1676,6 +2069,36 @@ function LlmForm({
           </div>
         </div>
       </div>
+
+      <div class="field">
+        <label class="checkbox-row">
+          <input
+            type="checkbox"
+            checked=${form.supports_structured_output !== false}
+            onChange=${(e) => change("supports_structured_output", e.target.checked)}
+          />
+          <span>Supports structured output (<code>response_format: json_schema</code>)</span>
+        </label>
+        <span class="field-hint">
+          Enable when this <code>/openai/v1</code>-compatible endpoint and model support JSON Schema
+          structured outputs (OpenAI, OpenRouter, Groq, etc.). Disable to prevent structured-output
+          tasks from calling this LLM.
+        </span>
+      </div>
+
+      ${!isNew &&
+      form.supports_structured_output === false &&
+      referencingTasks.some((ref) => ref.hasStructuredOutput) &&
+      (() => {
+        const affected = referencingTasks.filter((ref) => ref.hasStructuredOutput);
+        return html`<div class="callout callout-warning">
+          <span>
+            Warning: ${affected.map((ref) => `"${ref.taskId}"`).join(", ")}
+            ${affected.length === 1 ? " uses" : " use"} structured output and will skip this LLM
+            while structured output is disabled.
+          </span>
+        </div>`;
+      })()}
     </section>
 
     <section class="form-section">
@@ -2099,11 +2522,16 @@ function App() {
   const llmReferences = useMemo(() => {
     const map = {};
     for (const [taskId, task] of Object.entries(data.tasks || {})) {
+      const hasStructuredOutput = Boolean(task.structured_output);
       if (task.llm_id) {
-        (map[task.llm_id] ||= []).push({ taskId, role: "Primary" });
+        (map[task.llm_id] ||= []).push({ taskId, role: "Primary", hasStructuredOutput });
       }
       (task.fallback_llm_ids || []).forEach((fallbackId, idx) => {
-        (map[fallbackId] ||= []).push({ taskId, role: `Fallback #${idx + 1}` });
+        (map[fallbackId] ||= []).push({
+          taskId,
+          role: `Fallback #${idx + 1}`,
+          hasStructuredOutput,
+        });
       });
     }
     return map;
@@ -2300,6 +2728,10 @@ function App() {
                       ? html`<span class="list-item-meta">
                           ${item.llm_id && html`<span class="meta-tag">${item.llm_id}</span>`}
                           <span class="meta-tag">${formatTtlBadge(item.cache_ttl_seconds)}</span>
+                          ${item.structured_output &&
+                          html`<span class="meta-tag meta-tag-accent">Schema</span>`}
+                          ${item.reasoning_effort &&
+                          html`<span class="meta-tag">Effort: ${item.reasoning_effort}</span>`}
                           ${item.rhai_transform &&
                           html`<span class="meta-tag meta-tag-accent">Rhai</span>`}
                         </span>`
@@ -2313,6 +2745,9 @@ function App() {
                                 ? `Env: ${item.api_key_env}`
                                 : "No key"}
                           </span>
+                          ${item.supports_structured_output !== false
+                            ? html`<span class="meta-tag meta-tag-accent">Structured</span>`
+                            : html`<span class="meta-tag">No schema</span>`}
                         </span>`}
                   </button>`;
                 })
