@@ -1,6 +1,6 @@
 # Proxygen
 
-Rust LLM proxy and configuration gateway. Run with `cargo run`; the public API listens on `8080` and the admin UI/API on `9090` by default.
+Rust LLM proxy and configuration gateway. Run with `cargo run`; the public API listens on `8080` and the admin UI/API (which also exposes the public API routes for task testing and health checks) listens on `9090` by default.
 
 To serve the admin UI and API from the public listener instead, run `cargo run -- --admin-on-main-port`. The admin UI is then available at `/admin/` and its API at `/admin/api/v1/...`; the separate admin listener is not started.
 
@@ -77,7 +77,7 @@ Public API documentation is available while the service is running:
 - Swagger UI: [http://localhost:8080/swagger-ui](http://localhost:8080/swagger-ui)
 - OpenAPI document: [http://localhost:8080/api-doc/openapi.json](http://localhost:8080/api-doc/openapi.json)
 
-Set an LLM's `api_key` for the supplied provider, or keep `api_key_env: GROQ_API_KEY` to read the key from the environment. `api_keys.public` can call public endpoints, while `api_keys.private` can call both public and admin endpoints; absent values fall back to `PUBLIC_API_KEY` and `PRIVATE_API_KEY`. Send either key to public endpoints, or the private key to admin endpoints, in the `X-API-Key` header. When either key is configured, a missing private key disables admin access. The Swagger UI provides an **Authorize** control for entering either key. The admin UI asks for the private key on opening and stores it only in the current tab's JavaScript memory.
+Set an LLM's `api_key` for the supplied provider, or keep `api_key_env: GROQ_API_KEY` to read the key from the environment. `api_keys.public` can call public endpoints, while `api_keys.private` can call both public and admin endpoints; absent values fall back to `PUBLIC_API_KEY` and `PRIVATE_API_KEY`. Send either key to public endpoints, or the private key to admin endpoints, in the `X-API-Key` header. When either key is configured, a missing private key disables admin access. The Swagger UI provides an **Authorize** control for entering either key. The admin UI prompts for the private key when authentication is required and stores it in `sessionStorage` so it survives page reloads within the same tab and is purged automatically when the tab closes.
 
 For local development, copy `.env.example` to `.env` and set the values there. The app loads `.env` at startup without overriding variables supplied by the shell or deployment environment.
 

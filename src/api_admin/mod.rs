@@ -36,6 +36,12 @@ pub fn router(state: AppState) -> Router {
     // Only the administrative API itself is protected by this router's auth.
     Router::new().merge(api).fallback(get(ui::asset))
 }
+
+/// Builds the standalone admin listener router, including the public API routes
+/// so the admin UI can execute test tasks and read `/health` on the same origin.
+pub fn standalone_router(state: AppState) -> Router {
+    crate::api_public::router(state.clone()).merge(router(state))
+}
 async fn authorize(
     State(state): State<AppState>,
     headers: HeaderMap,

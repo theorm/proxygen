@@ -38,7 +38,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
     start_hot_reload(state.clone());
     let public = api_public::router(state.clone());
-    let admin = api_admin::router(state);
 
     #[cfg(feature = "lambda")]
     let app = Router::new()
@@ -48,7 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             get(|| async { axum::response::Redirect::permanent("/admin/") }),
         )
         .route("/admin/", get(api_admin::ui::asset))
-        .nest("/admin", admin);
+        .nest("/admin", api_admin::router(state));
 
     #[cfg(feature = "lambda")]
     {
@@ -67,6 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let public_listener = TcpListener::bind(("0.0.0.0", public_port)).await?;
         if !admin_on_main_port {
             let admin_listener = TcpListener::bind(("0.0.0.0", configured_admin_port)).await?;
+            let admin = api_admin::standalone_router(state);
             tracing::info!(
                 git_hash = proxygen::GIT_HASH,
                 public_port,
@@ -86,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 get(|| async { axum::response::Redirect::permanent("/admin/") }),
             )
             .route("/admin/", get(api_admin::ui::asset))
-            .nest("/admin", admin);
+            .nest("/admin", api_admin::router(state));
         tracing::info!(
             git_hash = proxygen::GIT_HASH,
             public_port,
