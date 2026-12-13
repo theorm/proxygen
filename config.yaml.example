@@ -24,6 +24,23 @@ tasks:
     sample_input:
     - The quick brown fox jumps over the lazy dog
     - text: This is not a pipe
+    # Optional OpenAI-compatible JSON Schema structured output:
+    # structured_output:
+    #   name: summarize_output
+    #   strict: true
+    #   schema:
+    #     type: object
+    #     properties:
+    #       summaries:
+    #         type: array
+    #         items:
+    #           type: string
+    #     required:
+    #     - summaries
+    #     additionalProperties: false
+    # Optional LLM generation parameters:
+    temperature: 0.0
+    # reasoning_effort: medium # none | minimal | low | medium | high | xhigh
     cache_ttl_seconds: 60
 llms:
   groq-primary:
@@ -32,3 +49,4 @@ llms:
     api_key_env: GROQ_API_KEY
     model: llama-3.3-70b-versatile
     timeout_seconds: 20
+    supports_structured_output: true
