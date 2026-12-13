@@ -357,3 +357,92 @@ async fn admin_can_be_mounted_under_the_public_port() {
         .unwrap();
     assert_eq!(admin.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn standalone_admin_listener_also_exposes_public_api() {
+    let harness = harness(Some("public-key"), Some("private-key"));
+    let app = api_admin::standalone_router(harness.state);
+
+    let admin_ui = app
+        .clone()
+        .oneshot(Request::get("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(admin_ui.status(), StatusCode::OK);
+
+    let health = app
+        .clone()
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+    let health_body = to_bytes(health.into_body(), usize::MAX).await.unwrap();
+    let health_json: serde_json::Value = serde_json::from_slice(&health_body).unwrap();
+    assert_eq!(health_json["status"], "ok");
+    assert_eq!(health_json["git_hash"], proxygen::GIT_HASH);
+
+    // Admin API still requires the private key and rejects the public key.
+    let admin_public_key = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/tasks")
+                .header("x-api-key", "public-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_public_key.status(), StatusCode::UNAUTHORIZED);
+
+    let admin_private_key = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/tasks")
+                .header("x-api-key", "private-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_private_key.status(), StatusCode::OK);
+
+    // Public textgen endpoint is served on the admin listener with public API auth.
+    let textgen_unauth = app
+        .clone()
+        .oneshot(
+            Request::post("/textgen/missing")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("[]"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(textgen_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    for key in ["public-key", "private-key"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/textgen/missing")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-api-key", key)
+                    .body(Body::from("[]"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.as_ref(), b"unknown task");
+    }
+
+    let openapi = app
+        .oneshot(
+            Request::get("/api-doc/openapi.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(openapi.status(), StatusCode::OK);
+}

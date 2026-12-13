@@ -1,6 +1,6 @@
 # Proxygen
 
-Rust LLM proxy and configuration gateway. Run with `cargo run`; the public API listens on `8080` and the admin UI/API on `9090` by default.
+Rust LLM proxy and configuration gateway. Run with `cargo run`; the public API listens on `8080` and the admin UI/API (which also exposes the public API routes for task testing and health checks) listens on `9090` by default.
 
 To serve the admin UI and API from the public listener instead, run `cargo run -- --admin-on-main-port`. The admin UI is then available at `/admin/` and its API at `/admin/api/v1/...`; the separate admin listener is not started.
 

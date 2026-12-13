@@ -255,11 +255,11 @@ Check the mock's request parsing against `src/client/groq.rs` if that client cha
     `/textgen/summarize` whose body is the current input array and whose key is
     redacted as `<YOUR_API_KEY>`.
 
-27. **Separate admin port needs the public base URL.**
-    Given the server runs with the default split ports (UI on `9090`, public API on
-    `8080`), when `Run task` is clicked with an empty endpoint override, then the UI
-    explains that the public endpoint is not on this origin and suggests the public base
-    URL. Setting it to `http://localhost:8080` makes the request succeed.
+27. **Separate admin port executes tasks directly without extra configuration.**
+    Given the server runs with the default split ports (UI on `admin_port`, public API on
+    `public_port`), when the admin UI is opened on `admin_port` and `Run task` is clicked,
+    then the request succeeds directly against the same origin (`200 OK`, `ECHO:` lines,
+    and `Cache: MISS` / `HIT`).
 
 28. **Unsaved edits are kept when switching sub-tabs.**
     Given the Configuration form has unsaved edits, when the `Test task` sub-tab is

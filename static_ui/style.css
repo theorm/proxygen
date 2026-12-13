@@ -1078,35 +1078,6 @@ select {
   flex-wrap: wrap;
 }
 
-.endpoint-override {
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-  padding: 0.85rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid rgba(245, 158, 11, 0.4);
-  background: var(--warning-soft);
-}
-
-.endpoint-override p {
-  margin: 0;
-  font-size: 0.82rem;
-  color: var(--warning-text);
-  line-height: 1.45;
-}
-
-.endpoint-override-row {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.endpoint-override-row input {
-  flex: 1;
-  min-width: 220px;
-}
-
 /* Task History */
 .history-panel {
   display: flex;

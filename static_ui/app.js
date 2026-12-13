@@ -538,8 +538,6 @@ function TaskTester({
   const [customJson, setCustomJson] = useState(() =>
     recordedArray ? JSON.stringify(recordedArray, null, 2) : '[\n  ""\n]',
   );
-  const [publicBaseUrl, setPublicBaseUrl] = useState("");
-  const [showBaseUrlConfig, setShowBaseUrlConfig] = useState(false);
   const [running, setRunning] = useState(false);
   const [outcome, setOutcome] = useState(null);
 
@@ -605,10 +603,7 @@ function TaskTester({
     return jsonValidation.valid ? jsonValidation.parsed : null;
   }, [mode, recordedArray, textItems, jsonValidation]);
 
-  const endpointUrl = useMemo(() => {
-    const base = publicBaseUrl.trim().replace(/\/+$/, "");
-    return `${base}/textgen/${encodeURIComponent(taskId)}`;
-  }, [publicBaseUrl, taskId]);
+  const endpointUrl = `/textgen/${encodeURIComponent(taskId)}`;
 
   const canRun = !running && Array.isArray(resolvedPayload) && resolvedPayload.length > 0;
 
@@ -642,27 +637,6 @@ function TaskTester({
 
       const rawText = await response.text();
       const cacheHeader = response.headers.get("x-cache");
-
-      // On dedicated admin port mode (e.g. :9090), /textgen/* falls through to static UI
-      // asset handler and returns 404 with an empty body (unlike public API's "unknown task").
-      if (response.status === 404 && !rawText.trim() && !publicBaseUrl.trim()) {
-        const suggestedBase = `${window.location.protocol}//${window.location.hostname}:8080`;
-        setPublicBaseUrl(suggestedBase);
-        setShowBaseUrlConfig(true);
-        setOutcome({
-          ok: false,
-          status: 404,
-          statusText: "Public endpoint not on this port",
-          elapsedMs,
-          cache: null,
-          sentPayload,
-          text:
-            "POST /textgen/" +
-            taskId +
-            " returned 404 on this origin. If Proxygen is running with a separate public port, confirm the Public API base URL above and run again.",
-        });
-        return;
-      }
 
       let parsedJson = null;
       let hasJson = false;
@@ -773,37 +747,8 @@ function TaskTester({
           text=${buildCurlCommand(endpointUrl, resolvedPayload, hasApiKey)}
           label="Copy curl"
         />`}
-        <button
-          type="button"
-          class="btn btn-xs"
-          onClick=${() => setShowBaseUrlConfig((s) => !s)}
-        >
-          ${showBaseUrlConfig ? "Hide endpoint" : "Endpoint URL"}
-        </button>
       </div>
     </div>
-
-    ${showBaseUrlConfig &&
-    html`<div class="endpoint-override">
-      <p>
-        Leave blank to use the same origin (<code>--admin-on-main-port</code> / Lambda), or set the
-        public server origin when running separate public and admin ports.
-      </p>
-      <div class="endpoint-override-row">
-        <input
-          type="url"
-          class="mono"
-          value=${publicBaseUrl}
-          onInput=${(e) => setPublicBaseUrl(e.target.value)}
-          placeholder="http://localhost:8080 (blank = same origin)"
-          aria-label="Public API base URL"
-        />
-        ${publicBaseUrl &&
-        html`<button type="button" class="btn btn-sm" onClick=${() => setPublicBaseUrl("")}>
-          Use same origin
-        </button>`}
-      </div>
-    </div>`}
 
     <div class="field">
       <span class="field-label">Input source</span>
