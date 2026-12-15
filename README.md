@@ -28,6 +28,19 @@ cargo run -- --admin-on-main-port
 
 The S3 backend uses the standard AWS credential provider chain. Its role or credentials need `s3:GetObject` and `s3:PutObject` permission for the configured object. Admin mutations write the updated YAML back to that same object.
 
+### AWS SSM API keys (optional)
+
+To read the public and private API keys from independent AWS SSM Parameter Store parameters instead of the configuration file, set `PUBLIC_API_KEY_SSM_PARAMETER` and/or `PRIVATE_API_KEY_SSM_PARAMETER` to the corresponding parameter name (or ARN). Each environment variable is independent: a parameter takes precedence over `api_keys.public`/`api_keys.private` in the configuration and over `PUBLIC_API_KEY`/`PRIVATE_API_KEY`, while an unset variable keeps the existing config/environment fallback. Secrets are read as decryptable parameters (`WithDecryption=true`), so SecureString parameters are supported.
+
+```sh
+PUBLIC_API_KEY_SSM_PARAMETER=/proxygen/public-api-key \
+PRIVATE_API_KEY_SSM_PARAMETER=/proxygen/private-api-key \
+AWS_REGION=eu-west-1 \
+cargo run -- --admin-on-main-port
+```
+
+The application's role needs `ssm:GetParameter` for both parameter names, plus `kms:Decrypt` when the parameters use a customer-managed KMS key. SSM parameters are read once at startup; changing a parameter requires restarting the app, and startup fails if a parameter cannot be read or its value is empty. Surrounding whitespace in the parameter-name variables is ignored. Startup logs report whether each API key came from AWS SSM (including the parameter name) or from the configuration file/environment without logging secret values. Values loaded from SSM are never written back to the configuration store; admin mutations keep whatever the store already holds for those keys.
+
 ### DynamoDB response cache (optional)
 
 By default responses are cached in-process. Set `DYNAMODB_CACHE_TABLE` to add a shared DynamoDB second layer: Proxygen checks Moka memory first, then DynamoDB on a memory miss, and writes successful responses to both. Without this setting it uses memory only. The table must have a string partition key named `cache_key`; Proxygen writes a JSON string `value` and a numeric Unix `expires_at`. Enable DynamoDB TTL on `expires_at` to remove expired items automatically (the application also treats expired items as misses). Cache keys are prefixed with `proxygen:` by default; set `DYNAMODB_CACHE_KEY_PREFIX` to isolate deployments sharing a table.
@@ -70,14 +83,14 @@ Use **Terminal → Run Task** (or **Tasks: Run Task** from the Command Palette) 
 - **Rust: test** — run the in-memory HTTP test suite.
 - **Rust: run** — start the service locally.
 
-The lint task is also configured as Rust Analyzer's check command, so diagnostics appear in the editor and Problems panel. To use the local provider configuration, copy `.env.example` to `.env`, set `GROQ_API_KEY`, and start **Rust: run**. Set `PUBLIC_API_KEY` and `PRIVATE_API_KEY` to protect the APIs. An LLM's `api_key` takes precedence over its `api_key_env`; the public and private entries under `api_keys` take precedence over their corresponding environment variables.
+The lint task is also configured as Rust Analyzer's check command, so diagnostics appear in the editor and Problems panel. To use the local provider configuration, copy `.env.example` to `.env`, set `GROQ_API_KEY`, and start **Rust: run**. Set `PUBLIC_API_KEY` and `PRIVATE_API_KEY` to protect the APIs. An LLM's `api_key` takes precedence over its `api_key_env`; the public and private entries under `api_keys` take precedence over their corresponding environment variables. Setting `PUBLIC_API_KEY_SSM_PARAMETER` or `PRIVATE_API_KEY_SSM_PARAMETER` takes precedence over both for that key.
 
 Public API documentation is available while the service is running:
 
 - Swagger UI: [http://localhost:8080/swagger-ui](http://localhost:8080/swagger-ui)
 - OpenAPI document: [http://localhost:8080/api-doc/openapi.json](http://localhost:8080/api-doc/openapi.json)
 
-Set an LLM's `api_key` for the supplied provider, or keep `api_key_env: GROQ_API_KEY` to read the key from the environment. `api_keys.public` can call public endpoints, while `api_keys.private` can call both public and admin endpoints; absent values fall back to `PUBLIC_API_KEY` and `PRIVATE_API_KEY`. Send either key to public endpoints, or the private key to admin endpoints, in the `X-API-Key` header. When either key is configured, a missing private key disables admin access. The Swagger UI provides an **Authorize** control for entering either key. The admin UI prompts for the private key when authentication is required and stores it in `sessionStorage` so it survives page reloads within the same tab and is purged automatically when the tab closes.
+Set an LLM's `api_key` for the supplied provider, or keep `api_key_env: GROQ_API_KEY` to read the key from the environment. `api_keys.public` can call public endpoints, while `api_keys.private` can call both public and admin endpoints; absent values fall back to `PUBLIC_API_KEY` and `PRIVATE_API_KEY`. Setting `PUBLIC_API_KEY_SSM_PARAMETER` or `PRIVATE_API_KEY_SSM_PARAMETER` overrides the configuration value and the environment variable for that key. Send either key to public endpoints, or the private key to admin endpoints, in the `X-API-Key` header. When either key is configured, a missing private key disables admin access. The Swagger UI provides an **Authorize** control for entering either key. The admin UI prompts for the private key when authentication is required and stores it in `sessionStorage` so it survives page reloads within the same tab and is purged automatically when the tab closes.
 
 For local development, copy `.env.example` to `.env` and set the values there. The app loads `.env` at startup without overriding variables supplied by the shell or deployment environment.
 
