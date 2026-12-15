@@ -46,6 +46,7 @@ fn harness(public_api_key: Option<&str>, private_api_key: Option<&str>) -> Harne
                 },
             })),
             config_store: ConfigStore::Local(temp_dir.path().join("config.yaml")),
+            api_key_secrets: Default::default(),
             cache,
             client: OpenAiV1Client::new().expect("create HTTP client"),
         },

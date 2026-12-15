@@ -3,7 +3,9 @@ use axum::{Router, routing::get};
 use proxygen::{
     api_admin, api_public, cache,
     client::openai_v1::OpenAiV1Client,
-    config::{AppState, ConfigStore, load_config, start_hot_reload},
+    config::{
+        ApiKeySecrets, AppState, ConfigStore, load_config, log_api_key_sources, start_hot_reload,
+    },
 };
 use std::{env, path::PathBuf, sync::Arc};
 #[cfg(not(feature = "lambda"))]
@@ -23,7 +25,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .map(PathBuf::from)
         .unwrap_or_else(|_| "config.yaml".into());
     let config_store = ConfigStore::from_environment(config_path).await?;
-    let config = load_config(&config_store).await?;
+    let api_key_secrets = ApiKeySecrets::from_environment().await?;
+    let config = load_config(&config_store, &api_key_secrets).await?;
+    log_api_key_sources(&config, &config_store, &api_key_secrets);
     #[cfg(not(feature = "lambda"))]
     let configured_public_port = config.public_port;
     #[cfg(not(feature = "lambda"))]
@@ -33,6 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let state = AppState {
         config: Arc::new(ArcSwap::from_pointee(config)),
         config_store,
+        api_key_secrets,
         cache,
         client,
     };

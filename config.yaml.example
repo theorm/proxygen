@@ -1,5 +1,7 @@
 public_port: 8080
 admin_port: 9090
+# Set PUBLIC_API_KEY_SSM_PARAMETER / PRIVATE_API_KEY_SSM_PARAMETER to read either
+# key from an independent AWS SSM Parameter Store parameter instead of this file.
 api_keys:
   public: null
   private: null

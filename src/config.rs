@@ -2,6 +2,7 @@ use crate::cache::CacheProvider;
 use crate::client::openai_v1::OpenAiV1Client;
 use arc_swap::ArcSwap;
 use aws_sdk_s3::{Client as S3Client, primitives::ByteStream};
+use aws_sdk_ssm::Client as SsmClient;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc, time::Duration};
@@ -10,6 +11,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf, sync::Arc, time::Duration};
 pub struct AppState {
     pub config: Arc<ArcSwap<Config>>,
     pub config_store: ConfigStore,
+    pub api_key_secrets: ApiKeySecrets,
     pub cache: Arc<dyn CacheProvider>,
     pub client: OpenAiV1Client,
 }
@@ -28,14 +30,20 @@ pub enum ConfigStore {
 }
 
 impl ConfigStore {
+    pub fn description(&self) -> String {
+        match self {
+            Self::Local(path) => format!("local file {}", path.display()),
+            Self::S3 { bucket, key, .. } => format!("s3://{bucket}/{key}"),
+        }
+    }
+
     pub async fn from_environment(local_path: PathBuf) -> Result<Self, String> {
         let Ok(uri) = std::env::var("CONFIG_S3_URI") else {
             return Ok(Self::Local(local_path));
         };
         let (bucket, key) = parse_s3_uri(&uri)?;
-        let sdk_config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
         Ok(Self::S3 {
-            client: S3Client::new(&sdk_config),
+            client: S3Client::new(&load_aws_sdk_config().await),
             bucket,
             key,
         })
@@ -65,6 +73,11 @@ impl ConfigStore {
                 String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())
             }
         }
+    }
+
+    async fn read_config(&self) -> Result<Config, String> {
+        let yaml = self.read().await?;
+        serde_yaml::from_str(&yaml).map_err(|e| e.to_string())
     }
 
     async fn write(&self, yaml: String) -> Result<(), String> {
@@ -100,6 +113,196 @@ fn parse_s3_uri(uri: &str) -> Result<(String, String), String> {
     }
     Ok((bucket.to_owned(), key.to_owned()))
 }
+/// Loads the default AWS SDK configuration shared by every AWS client.
+async fn load_aws_sdk_config() -> aws_config::SdkConfig {
+    aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await
+}
+
+/// Static description of one API key slot: which environment variables name its SSM
+/// parameter and its plain fallback. One table drives resolution, persistence
+/// filtering, and startup logging.
+struct ApiKeySlot {
+    index: usize,
+    label: &'static str,
+    parameter_variable: &'static str,
+    fallback_variable: &'static str,
+}
+
+const API_KEY_SLOTS: [ApiKeySlot; 2] = [
+    ApiKeySlot {
+        index: 0,
+        label: "public",
+        parameter_variable: "PUBLIC_API_KEY_SSM_PARAMETER",
+        fallback_variable: "PUBLIC_API_KEY",
+    },
+    ApiKeySlot {
+        index: 1,
+        label: "private",
+        parameter_variable: "PRIVATE_API_KEY_SSM_PARAMETER",
+        fallback_variable: "PRIVATE_API_KEY",
+    },
+];
+
+impl ApiKeys {
+    fn slot(&self, slot: &ApiKeySlot) -> &Option<String> {
+        [&self.public, &self.private][slot.index]
+    }
+
+    fn slot_mut(&mut self, slot: &ApiKeySlot) -> &mut Option<String> {
+        [&mut self.public, &mut self.private]
+            .into_iter()
+            .nth(slot.index)
+            .expect("API key slot index is valid")
+    }
+}
+
+/// API key values resolved from independent AWS SSM Parameter Store parameters at startup.
+///
+/// Set `PUBLIC_API_KEY_SSM_PARAMETER` and/or `PRIVATE_API_KEY_SSM_PARAMETER` to an SSM
+/// parameter name (or ARN). A configured parameter replaces the corresponding value from
+/// the configuration store or the plain environment variable fallback.
+#[derive(Clone, Default)]
+pub struct ApiKeySecrets {
+    pub public: Option<SsmSecret>,
+    pub private: Option<SsmSecret>,
+}
+
+#[derive(Clone)]
+pub struct SsmSecret {
+    pub parameter: String,
+    pub value: String,
+}
+
+impl ApiKeySecrets {
+    fn secret(&self, slot: &ApiKeySlot) -> Option<&SsmSecret> {
+        [self.public.as_ref(), self.private.as_ref()][slot.index]
+    }
+
+    fn slot_mut(&mut self, slot: &ApiKeySlot) -> &mut Option<SsmSecret> {
+        [&mut self.public, &mut self.private]
+            .into_iter()
+            .nth(slot.index)
+            .expect("API key slot index is valid")
+    }
+
+    pub async fn from_environment() -> Result<Self, String> {
+        let configured: Vec<(&ApiKeySlot, String)> = API_KEY_SLOTS
+            .iter()
+            .filter_map(|slot| Some((slot, ssm_parameter_name(slot.parameter_variable)?)))
+            .collect();
+        if configured.is_empty() {
+            return Ok(Self::default());
+        }
+        let client = SsmClient::new(&load_aws_sdk_config().await);
+        let mut secrets = Self::default();
+        for (slot, parameter) in configured {
+            let value = fetch_ssm_parameter(&client, slot.parameter_variable, &parameter).await?;
+            *secrets.slot_mut(slot) = Some(SsmSecret { parameter, value });
+        }
+        Ok(secrets)
+    }
+
+    /// True when at least one API key slot is managed by an SSM parameter.
+    fn manages_any(&self) -> bool {
+        API_KEY_SLOTS.iter().any(|slot| self.secret(slot).is_some())
+    }
+
+    /// Copies the store's current value over each SSM-managed slot so that persisting
+    /// never writes SSM secrets back and never erases stored values.
+    fn restore_stored_values(&self, stored: &ApiKeys, resolved: &mut ApiKeys) {
+        for slot in &API_KEY_SLOTS {
+            if self.secret(slot).is_some() {
+                *resolved.slot_mut(slot) = stored.slot(slot).clone();
+            }
+        }
+    }
+}
+
+/// Resolves each API key with the documented precedence: SSM parameter, then stored
+/// configuration value, then the plain environment variable.
+fn resolve_api_keys(
+    mut api_keys: ApiKeys,
+    environment: impl Fn(&str) -> Option<String>,
+    secrets: &ApiKeySecrets,
+) -> ApiKeys {
+    for slot in &API_KEY_SLOTS {
+        let resolved = match secrets.secret(slot) {
+            Some(secret) => Some(secret.value.clone()),
+            None => api_keys
+                .slot(slot)
+                .clone()
+                .or_else(|| environment(slot.fallback_variable)),
+        };
+        *api_keys.slot_mut(slot) = resolved;
+    }
+    api_keys
+}
+
+fn ssm_parameter_name(variable: &str) -> Option<String> {
+    ssm_parameter_name_from(|name| std::env::var(name).ok(), variable)
+}
+
+fn ssm_parameter_name_from(
+    environment: impl Fn(&str) -> Option<String>,
+    variable: &str,
+) -> Option<String> {
+    environment(variable)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+async fn fetch_ssm_parameter(
+    client: &SsmClient,
+    variable: &str,
+    parameter: &str,
+) -> Result<String, String> {
+    let response = client
+        .get_parameter()
+        .name(parameter)
+        .with_decryption(true)
+        .send()
+        .await
+        .map_err(|error| {
+            format!("failed to read {variable} from AWS SSM parameter {parameter}: {error}")
+        })?;
+    let value = response
+        .parameter()
+        .and_then(|parameter| parameter.value())
+        .ok_or_else(|| format!("AWS SSM parameter {parameter} ({variable}) has no value"))?;
+    if value.is_empty() {
+        return Err(format!(
+            "AWS SSM parameter {parameter} ({variable}) is empty"
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+/// Logs where each API key was sourced from at startup without logging secret values.
+pub fn log_api_key_sources(config: &Config, store: &ConfigStore, secrets: &ApiKeySecrets) {
+    for slot in &API_KEY_SLOTS {
+        match secrets.secret(slot) {
+            Some(secret) => tracing::info!(
+                api_key = slot.label,
+                source = "aws-ssm",
+                parameter = %secret.parameter,
+                "API key loaded from AWS SSM Parameter Store"
+            ),
+            None if config.api_keys.slot(slot).is_some() => tracing::info!(
+                api_key = slot.label,
+                source = "config-or-environment",
+                config_store = %store.description(),
+                env_fallback = slot.fallback_variable,
+                "API key loaded from configuration or environment"
+            ),
+            None => tracing::info!(
+                api_key = slot.label,
+                source = "none",
+                "API key is not configured"
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "public_port")]
@@ -122,18 +325,6 @@ pub struct ApiKeys {
     pub private: Option<String>,
 }
 
-impl ApiKeys {
-    fn fill_from_environment(&mut self) {
-        fill_from_environment(&mut self.public, "PUBLIC_API_KEY");
-        fill_from_environment(&mut self.private, "PRIVATE_API_KEY");
-    }
-}
-
-fn fill_from_environment(value: &mut Option<String>, variable: &str) {
-    if value.is_none() {
-        *value = std::env::var(variable).ok();
-    }
-}
 fn public_port() -> u16 {
     8080
 }
@@ -314,10 +505,16 @@ impl LlmConfig {
 fn default_timeout() -> u64 {
     20
 }
-pub async fn load_config(store: &ConfigStore) -> Result<Config, String> {
-    let mut config: Config =
-        serde_yaml::from_str(&store.read().await?).map_err(|e| e.to_string())?;
-    config.api_keys.fill_from_environment();
+pub async fn load_config(
+    store: &ConfigStore,
+    api_key_secrets: &ApiKeySecrets,
+) -> Result<Config, String> {
+    let mut config = store.read_config().await?;
+    config.api_keys = resolve_api_keys(
+        config.api_keys,
+        |variable| std::env::var(variable).ok(),
+        api_key_secrets,
+    );
     normalize_tasks(&mut config);
     config
         .llms
@@ -335,7 +532,7 @@ pub async fn load_config(store: &ConfigStore) -> Result<Config, String> {
 /// This works for both local files and S3 objects because each invocation reads the store
 /// afresh. Invalid or unavailable updates leave the last known-good configuration in place.
 pub async fn reload_if_changed(state: &AppState) -> Result<bool, String> {
-    let config = load_config(&state.config_store).await?;
+    let config = load_config(&state.config_store, &state.api_key_secrets).await?;
     if state.config.load_full().as_ref() == &config {
         return Ok(false);
     }
@@ -378,7 +575,21 @@ pub async fn persist(state: &AppState, mut config: Config) -> Result<(), String>
         .iter()
         .try_for_each(|(id, task)| task.validate(id))?;
     normalize_transform_scripts(&mut config);
-    let yaml = serde_yaml::to_string(&config).map_err(|e| e.to_string())?;
+    let mut config_to_write = config.clone();
+    // Only SSM-managed slots need special handling: their live values are secrets that
+    // must never be written back, so the store's current values are copied over them.
+    // Deployments without SSM keys keep persisting the configuration unchanged.
+    if state.api_key_secrets.manages_any() {
+        let previous = state
+            .config_store
+            .read_config()
+            .await
+            .map_err(|e| format!("invalid stored configuration: {e}"))?;
+        state
+            .api_key_secrets
+            .restore_stored_values(&previous.api_keys, &mut config_to_write.api_keys);
+    }
+    let yaml = serde_yaml::to_string(&config_to_write).map_err(|e| e.to_string())?;
     state.config_store.write(yaml).await?;
     // Private admin mutations use this path, so their successful changes are live now
     // instead of waiting for the next store poll.
@@ -417,8 +628,10 @@ fn normalize_transform_scripts(config: &mut Config) {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppState, Config, ConfigStore, ReasoningEffort, StructuredOutputConfig, TaskConfig,
-        default_schema_name, normalize_transform_scripts, parse_s3_uri, reload_if_changed,
+        ApiKeySecrets, ApiKeys, AppState, Config, ConfigStore, ReasoningEffort, SsmSecret,
+        StructuredOutputConfig, TaskConfig, default_schema_name, load_config,
+        normalize_transform_scripts, parse_s3_uri, persist, reload_if_changed, resolve_api_keys,
+        ssm_parameter_name_from,
     };
     use arc_swap::ArcSwap;
     use serde_json::json;
@@ -618,6 +831,7 @@ llms: {}
                 api_keys: Default::default(),
             })),
             config_store: ConfigStore::Local(path.clone()),
+            api_key_secrets: Default::default(),
             cache: Arc::new(crate::cache::moka::MokaCache::new()),
             client: crate::client::openai_v1::OpenAiV1Client::new().unwrap(),
         };
@@ -626,5 +840,156 @@ llms: {}
         fs::write(&path, "public_port: 8081\ntasks: {}\nllms: {}\n").unwrap();
         assert!(reload_if_changed(&state).await.unwrap());
         assert_eq!(state.config.load().public_port, 8081);
+    }
+
+    #[tokio::test]
+    async fn ssm_api_keys_override_config_and_are_not_persisted() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("config.yaml");
+        fs::write(
+            &path,
+            "api_keys:\n  public: config-public\n  private: config-private\ntasks: {}\nllms: {}\n",
+        )
+        .unwrap();
+        let store = ConfigStore::Local(path.clone());
+        let secrets = ApiKeySecrets {
+            public: Some(SsmSecret {
+                parameter: "/proxygen/public".into(),
+                value: "ssm-public".into(),
+            }),
+            private: Some(SsmSecret {
+                parameter: "/proxygen/private".into(),
+                value: "ssm-private".into(),
+            }),
+        };
+        let config = load_config(&store, &secrets).await.unwrap();
+        assert_eq!(config.api_keys.public.as_deref(), Some("ssm-public"));
+        assert_eq!(config.api_keys.private.as_deref(), Some("ssm-private"));
+
+        let state = AppState {
+            config: Arc::new(ArcSwap::from_pointee(config.clone())),
+            config_store: store,
+            api_key_secrets: secrets,
+            cache: Arc::new(crate::cache::moka::MokaCache::new()),
+            client: crate::client::openai_v1::OpenAiV1Client::new().unwrap(),
+        };
+        persist(&state, config).await.unwrap();
+
+        let stored: Config = serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        // Stored values survive the mutation; the SSM secrets are never written back.
+        assert_eq!(stored.api_keys.public.as_deref(), Some("config-public"));
+        assert_eq!(stored.api_keys.private.as_deref(), Some("config-private"));
+        assert_eq!(
+            state.config.load().api_keys.public.as_deref(),
+            Some("ssm-public")
+        );
+        assert_eq!(
+            state.config.load().api_keys.private.as_deref(),
+            Some("ssm-private")
+        );
+    }
+
+    #[tokio::test]
+    async fn ssm_api_keys_are_not_persisted_when_the_store_has_none() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("config.yaml");
+        fs::write(&path, "tasks: {}\nllms: {}\n").unwrap();
+        let store = ConfigStore::Local(path.clone());
+        let secrets = ApiKeySecrets {
+            public: Some(SsmSecret {
+                parameter: "/proxygen/public".into(),
+                value: "ssm-public".into(),
+            }),
+            private: None,
+        };
+        let config = load_config(&store, &secrets).await.unwrap();
+        assert_eq!(config.api_keys.public.as_deref(), Some("ssm-public"));
+        assert_eq!(config.api_keys.private, None);
+
+        let state = AppState {
+            config: Arc::new(ArcSwap::from_pointee(config.clone())),
+            config_store: store,
+            api_key_secrets: secrets,
+            cache: Arc::new(crate::cache::moka::MokaCache::new()),
+            client: crate::client::openai_v1::OpenAiV1Client::new().unwrap(),
+        };
+        persist(&state, config).await.unwrap();
+
+        let stored: Config = serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(stored.api_keys.public, None);
+        assert_eq!(stored.api_keys.private, None);
+    }
+
+    #[test]
+    fn api_key_resolution_prefers_ssm_then_config_then_environment_per_key() {
+        let environment = |variable: &str| match variable {
+            "PUBLIC_API_KEY" => Some("env-public".to_owned()),
+            "PRIVATE_API_KEY" => Some("env-private".to_owned()),
+            _ => None,
+        };
+        let raw = |public: &str, private: &str| ApiKeys {
+            public: Some(public.to_owned()),
+            private: Some(private.to_owned()),
+        };
+        let secrets = |public: bool, private: bool| ApiKeySecrets {
+            public: public.then(|| SsmSecret {
+                parameter: "/proxygen/public".into(),
+                value: "ssm-public".into(),
+            }),
+            private: private.then(|| SsmSecret {
+                parameter: "/proxygen/private".into(),
+                value: "ssm-private".into(),
+            }),
+        };
+
+        // SSM parameters win over stored config values and environment variables.
+        let resolved = resolve_api_keys(
+            raw("config-public", "config-private"),
+            environment,
+            &secrets(true, true),
+        );
+        assert_eq!(resolved.public.as_deref(), Some("ssm-public"));
+        assert_eq!(resolved.private.as_deref(), Some("ssm-private"));
+
+        // Slots are independent: only the public slot has an SSM parameter here.
+        let resolved = resolve_api_keys(
+            raw("config-public", "config-private"),
+            environment,
+            &secrets(true, false),
+        );
+        assert_eq!(resolved.public.as_deref(), Some("ssm-public"));
+        assert_eq!(resolved.private.as_deref(), Some("config-private"));
+
+        // Without SSM, stored config values win over the environment fallback.
+        let resolved = resolve_api_keys(
+            raw("config-public", "config-private"),
+            environment,
+            &secrets(false, false),
+        );
+        assert_eq!(resolved.public.as_deref(), Some("config-public"));
+        assert_eq!(resolved.private.as_deref(), Some("config-private"));
+
+        // Absent stored values fall back to the environment.
+        let resolved = resolve_api_keys(ApiKeys::default(), environment, &secrets(false, false));
+        assert_eq!(resolved.public.as_deref(), Some("env-public"));
+        assert_eq!(resolved.private.as_deref(), Some("env-private"));
+    }
+
+    #[test]
+    fn ssm_parameter_names_are_trimmed_and_blank_ignored() {
+        let environment = |value: Option<&str>| {
+            let value = value.map(str::to_owned);
+            move |_: &str| value.clone()
+        };
+
+        assert_eq!(
+            ssm_parameter_name_from(environment(Some("  /proxygen/public \n")), "VAR").as_deref(),
+            Some("/proxygen/public")
+        );
+        assert_eq!(
+            ssm_parameter_name_from(environment(Some("   ")), "VAR"),
+            None
+        );
+        assert_eq!(ssm_parameter_name_from(environment(None), "VAR"), None);
     }
 }
